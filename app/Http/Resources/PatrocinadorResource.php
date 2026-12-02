@@ -18,11 +18,26 @@ class PatrocinadorResource extends JsonResource
             'pagina_web' => $this->pagina_web_p,
             'aporte' => $this->aporte_p,
             'estado' => $this->estado_p,
-            // El pivot 'detalle' solo existe cuando el patrocinador
-            // viene cargado a través de la relación belongsToMany de
-            // un evento (->withPivot('detalle')).
+
+            // Los datos del pivot solo existen cuando el patrocinador viene
+            // cargado a través de la relación belongsToMany de un evento
+            // (->withPivot('detalle', 'nivel', 'tipos_aporte')).
             'detalle' => $this->whenPivotLoaded('evento_patrocinador', function () {
                 return $this->pivot->detalle;
+            }),
+            'nivel' => $this->whenPivotLoaded('evento_patrocinador', function () {
+                return $this->pivot->nivel;
+            }),
+            // Se guarda como texto separado por comas (economico,especie);
+            // al frontend le llega como lista.
+            'tipos_aporte' => $this->whenPivotLoaded('evento_patrocinador', function () {
+                $tipos = $this->pivot->tipos_aporte;
+
+                if (is_array($tipos)) {
+                    return array_values($tipos);
+                }
+
+                return array_values(array_filter(explode(',', (string) $tipos)));
             }),
         ];
     }
