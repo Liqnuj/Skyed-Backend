@@ -370,6 +370,7 @@ Route::get('/inscripciones/{id}/constancia', [InscripcionDocumentosController::c
 
         // Inscritos y dinero recaudado por evento (tabla de eventos del panel)
         Route::get('/estadisticas/eventos-deportivos', [EstadisticasEventoController::class, 'deportivos']);
+        Route::get('/estadisticas/conteos-deportivos', [EstadisticasEventoController::class, 'conteosDeportivos']);
 
         // Eventos
         Route::post('/eventos', [EventoDeportivoController::class, 'store']);
