@@ -14,13 +14,12 @@ class RegisterRequest extends FormRequest
     }
 
     /**
-     * Correo en minúsculas, nombres sin espacios de más y números sin
-     * puntos/espacios, antes de validar.
+     * Normaliza correo, nombres, teléfono y documento antes de validar.
      */
     protected function prepareForValidation(): void
     {
         $this->merge(ReglasUsuario::limpiar($this->only([
-            'nombre_u', 'apellido_u', 'telefono_u', 'documento_u', 'correo_u',
+            'nombre_u', 'apellido_u', 'telefono_u', 'tipo_documento_u', 'documento_u', 'correo_u',
         ])));
     }
 
@@ -28,9 +27,13 @@ class RegisterRequest extends FormRequest
     {
         return [
             'tipo_documento_u' => 'required|string|max:30',
-            // La columna es bigint (antes integer: una cédula como 3456789012
-            // no cabía y el registro respondía 500 en PostgreSQL).
-            'documento_u' => 'required|integer|digits_between:5,12|unique:usuario,documento_u',
+            'documento_u' => [
+                'required',
+                'string',
+                'max:12',
+                'regex:' . ReglasUsuario::patronDocumento($this->input('tipo_documento_u')),
+                'unique:usuario,documento_u',
+            ],
             'nombre_u' => ['required', 'string', 'max:50', 'regex:' . ReglasUsuario::NOMBRE],
             'apellido_u' => ['required', 'string', 'max:50', 'regex:' . ReglasUsuario::NOMBRE],
             'telefono_u' => 'required|digits_between:7,15|unique:usuario,telefono_u',

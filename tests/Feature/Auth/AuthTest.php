@@ -145,7 +145,28 @@ it('acepta una cédula de 10 dígitos mayor a 2.147.483.647', function () {
     postJson('/api/register', datosRegistro(['documento_u' => 3456789012]))
         ->assertStatus(201);
 
-    expect(User::first()->documento_u)->toEqual(3456789012);
+    expect(User::first()->documento_u)->toBe('3456789012');
+});
+
+it('registra pasaportes alfanuméricos en mayúsculas e inicia sesión con ellos', function () {
+    postJson('/api/register', datosRegistro([
+        'tipo_documento_u' => 'pasaporte',
+        'documento_u' => 'ab5798015',
+    ]))->assertCreated()->assertJsonPath('user.documento_u', 'AB5798015');
+
+    postJson('/api/login', [
+        'identificacion' => 'ab5798015',
+        'contrasena_u' => CLAVE_VALIDA,
+    ])->assertOk();
+});
+
+it('rechaza pasaportes que no tienen dos letras seguidas de seis o siete números', function () {
+    postJson('/api/register', datosRegistro([
+        'tipo_documento_u' => 'pasaporte',
+        'documento_u' => 'A15798015',
+    ]))
+        ->assertStatus(422)
+        ->assertJsonValidationErrors('documento_u');
 });
 
 it('rechaza nombres o apellidos con números o símbolos', function (string $campo, string $valor) {
@@ -165,7 +186,7 @@ it('acepta el documento y el teléfono escritos con separadores', function () {
     ]))->assertStatus(201);
 
     $user = User::first();
-    expect($user->documento_u)->toEqual(1052345678)
+    expect($user->documento_u)->toBe('1052345678')
         ->and($user->telefono_u)->toBe('3001234567');
 });
 
