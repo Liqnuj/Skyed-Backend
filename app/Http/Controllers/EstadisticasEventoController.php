@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -103,6 +104,21 @@ class EstadisticasEventoController extends Controller
         }
 
         return response()->json(['data' => (object) $resumen]);
+    }
+
+    public function conteosDeportivos(Request $request): JsonResponse
+    {
+        return response()->json([
+            'data' => [
+                'patrocinadores' => (int) DB::table('patrocinador')->count(),
+                'rutas' => (int) DB::table('ruta_evento')->count(),
+                'estaciones' => (int) DB::table('estacion')->count(),
+                'asistentes' => (int) DB::table('asistente')
+                    ->where('id_admin', $request->user()->id_u)
+                    ->where('modulo', 'deportivo')
+                    ->count(),
+            ],
+        ]);
     }
 
     /**

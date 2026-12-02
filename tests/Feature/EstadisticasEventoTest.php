@@ -1,6 +1,8 @@
 <?php
 
+use App\Models\Asistente;
 use App\Models\EventoDeportivo;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
 function eventoParaEstadisticas(string $nombre): int
@@ -207,4 +209,59 @@ it('sin inscripciones responde un mapa vacío', function () {
         ->getJson('/api/estadisticas/eventos-deportivos')
         ->assertOk()
         ->assertExactJson(['data' => []]);
+});
+
+it('devuelve los conteos de catálogos y solo los asistentes del administrador', function () {
+    $admin = userWithRole('adminDeportivo', 'deportivo');
+    $otroAdmin = userWithRole('adminDeportivo', 'deportivo');
+    $idE = eventoParaEstadisticas('Ruta y estaciones');
+
+    DB::table('patrocinador')->insert([
+        'nombre_p' => 'Patrocinador de prueba',
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+    DB::table('ruta_evento')->insert([
+        'nombre_re' => 'Ruta de prueba',
+        'id_e' => $idE,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+    DB::table('estacion')->insert([
+        'tipo_est' => 'control',
+        'id_e' => $idE,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    Asistente::create([
+        'id_admin' => $admin->id_u,
+        'id_usuario' => User::factory()->create()->id_u,
+        'modulo' => 'deportivo',
+        'permisos' => ['eventos' => 'ver'],
+        'activo' => true,
+    ]);
+    Asistente::create([
+        'id_admin' => $otroAdmin->id_u,
+        'id_usuario' => User::factory()->create()->id_u,
+        'modulo' => 'deportivo',
+        'permisos' => ['eventos' => 'ver'],
+        'activo' => true,
+    ]);
+
+    $this->actingAs($admin, 'sanctum')
+        ->getJson('/api/estadisticas/conteos-deportivos')
+        ->assertOk()
+        ->assertExactJson(['data' => [
+            'patrocinadores' => 1,
+            'rutas' => 1,
+            'estaciones' => 1,
+            'asistentes' => 1,
+        ]]);
+});
+
+it('restringe los conteos deportivos al administrador deportivo', function () {
+    $this->actingAs(userWithRole('participante', 'deportivo'), 'sanctum')
+        ->getJson('/api/estadisticas/conteos-deportivos')
+        ->assertForbidden();
 });
