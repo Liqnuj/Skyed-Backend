@@ -6,6 +6,8 @@ use App\Services\Reportes\CatalogoReportes;
 use App\Services\Reportes\ExportadorExcel;
 use App\Services\Reportes\ExportadorPdf;
 use App\Services\Reportes\Formato;
+use App\Services\Reportes\HistorialDescargas;
+
 use App\Services\Reportes\ReporteDemasiadoGrande;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -49,11 +51,16 @@ class ReporteController extends Controller
         $cabeceras = ['Cache-Control' => 'no-store, private'];
 
         if ($formato === 'pdf') {
+            $exportador = app(ExportadorPdf::class);
+
             try {
-                $contenido = app(ExportadorPdf::class)->generar($definicion, $filtros, $generadoPor);
+                $contenido = $exportador->generar($definicion, $filtros, $generadoPor);
             } catch (ReporteDemasiadoGrande $e) {
                 return response()->json(['message' => $e->getMessage()], 422);
             }
+
+            HistorialDescargas::registrar($request, $modulo, $definicion, 'pdf', $filtros, $exportador->registros, strlen($contenido));
+
 
             return response($contenido, 200, $cabeceras + [
                 'Content-Type' => 'application/pdf',
@@ -62,7 +69,14 @@ class ReporteController extends Controller
         }
 
         return response()->streamDownload(
-            fn () => app(ExportadorExcel::class)->generar($definicion, $filtros, $generadoPor, 'php://output'),
+            function () use ($request, $modulo, $definicion, $filtros, $generadoPor) {
+                $exportador = app(ExportadorExcel::class);
+                $exportador->generar($definicion, $filtros, $generadoPor, 'php://output');
+
+                // Se guarda al terminar de escribir el archivo: así solo queda lo que sí se generó.
+                HistorialDescargas::registrar($request, $modulo, $definicion, 'xlsx', $filtros, $exportador->registros, null);
+            },
+            
             $nombre . '.xlsx',
             $cabeceras + ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']
         );

@@ -32,6 +32,9 @@ use OpenSpout\Writer\XLSX\Writer;
  */
 class ExportadorExcel
 {
+    /** Cantidad de registros del último Excel generado (para el historial). */
+    public int $registros = 0;
+
     /** Filas fijas arriba de los datos: banda, título, fecha, filtros y encabezado. */
     private const FILA_ENCABEZADO = 5;
 
@@ -182,6 +185,8 @@ class ExportadorExcel
             $escritor->addRow(new Row($celdas));
             $total++;
         }
+
+        $this->registros = $total;
 
         // Cierre: el total no se conoce al escribir la banda, por eso va debajo de los datos.
         $estCierre = (new Style())->setFontSize(9)->setFontBold()->setFontName('Calibri')

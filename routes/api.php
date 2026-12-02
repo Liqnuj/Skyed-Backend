@@ -15,6 +15,8 @@ use App\Http\Controllers\EventoRealizadoController;
 use App\Http\Controllers\EstadisticasEventoController;
 use App\Http\Controllers\SocialImagenController;
 use App\Http\Controllers\ReservaController;
+use App\Http\Controllers\ReporteHistorialController;
+use App\Http\Controllers\ReservaComprobanteController;
 use App\Http\Controllers\ReservaGestionController;
 use App\Http\Controllers\PqrController;
 use App\Http\Controllers\CopiaSeguridadController;
@@ -29,7 +31,7 @@ use App\Http\Controllers\AyudaAdminController;
 use App\Http\Controllers\UserRoleController;
 use App\Http\Controllers\ReporteController;
 use App\Http\Controllers\AsistenteController;
-
+use App\Http\Controllers\InscripcionDocumentosController;
 use App\Models\TipoEvento;
 
 
@@ -182,6 +184,11 @@ Route::get('/deportivo/gpx',  [RutaGpxController::class, 'show']);   // NUEVA
     Route::delete('/inscripciones/{id}', [InscripcionController::class, 'destroy']);
     Route::put('/inscripciones/{id}',[InscripcionController::class, 'update']);
 
+    Route::get('/inscripciones/{id}/comprobante', [InscripcionDocumentosController::class, 'comprobante'])
+    ->whereNumber('id')->middleware('throttle:30,1');
+Route::get('/inscripciones/{id}/constancia', [InscripcionDocumentosController::class, 'constancia'])
+    ->whereNumber('id')->middleware('throttle:30,1');
+
     // Historial y Lecturas Generales
     Route::get('/historial-participacion', [HistorialParticipacionController::class, 'index']);
     Route::get('/usuarios/{usuarioId}/historial', [HistorialParticipacionController::class, 'porUsuario']);
@@ -241,6 +248,8 @@ Route::get('/deportivo/gpx',  [RutaGpxController::class, 'show']);   // NUEVA
     Route::post('/reservas/{id}/ocultar', [ReservaController::class, 'ocultar'])->whereNumber('id');
     Route::post('/pqr/{id}/ocultar', [PqrController::class, 'ocultar']);
     Route::post('/reservas/{id}/cancelar', [ReservaController::class, 'cancelar'])->whereNumber('id');
+    // Comprobante PDF de una reserva (su dueño o el Administrador Social).
+    Route::get('/reservas/{id}/comprobante', [ReservaComprobanteController::class, 'descargar'])->whereNumber('id')->middleware('throttle:20,1,comprobante-reserva');
 
     // Testimonios: solo con una reserva completada, una reseña por reserva.
     Route::get('/reservas/{id}/testimonio', [TestimonioController::class, 'mio'])->whereNumber('id');
@@ -345,6 +354,11 @@ Route::get('/deportivo/gpx',  [RutaGpxController::class, 'show']);   // NUEVA
 
         // Reportes PDF/Excel de las tablas del panel Deportivo (solo adminDeportivo).
         // /reportes/deportivo/{eventos|inscripciones-pagos|resultados|kits|entregas-kits|patrocinadores|rutas|estaciones|usuarios}/{pdf|xlsx}
+
+        Route::get('/reportes/deportivo/historial', [ReporteHistorialController::class, 'deportivo'])
+    ->middleware('throttle:60,1,reportes-historial');
+
+
         Route::get('/reportes/deportivo/{reporte}/{formato}', [ReporteController::class, 'exportar'])
             ->defaults('modulo', 'deportivo')
             ->whereIn('formato', ['pdf', 'xlsx'])
@@ -423,6 +437,9 @@ Route::get('/deportivo/gpx',  [RutaGpxController::class, 'show']);   // NUEVA
 
         // Reportes PDF/Excel de las tablas del panel Social (solo adminSocial).
         // /reportes/social/{ambientes|servicios|eventos|reservas|pqrs|usuarios}/{pdf|xlsx}
+        Route::get('/reportes/social/historial', [ReporteHistorialController::class, 'social'])
+            ->middleware('throttle:60,1,reportes-historial');
+
         Route::get('/reportes/social/{reporte}/{formato}', [ReporteController::class, 'exportar'])
             ->defaults('modulo', 'social')
             ->whereIn('formato', ['pdf', 'xlsx'])

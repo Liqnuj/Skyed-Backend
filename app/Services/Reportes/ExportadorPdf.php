@@ -12,6 +12,10 @@ use Illuminate\Support\Facades\View;
  */
 class ExportadorPdf
 {
+    /** Cantidad de registros del último PDF generado (para el historial). */
+    public int $registros = 0;
+
+
     /** Dompdf usa ~100 MB por cada 500 filas; 1000 filas ≈ 260 MB y ~6 s (medido). */
     public const LIMITE_FILAS = 1000;
 
@@ -39,7 +43,9 @@ class ExportadorPdf
             );
         }
 
-        $orientacion = count($columnas) > 6 ? 'landscape' : 'portrait';
+        $this->registros = count($filas);
+
+        $orientacion = count($columnas) > 6? 'landscape' : 'portrait';
         $tema = $this->tema($reporte->tema());
 
         // Columnas de estado: se pintan como "píldoras" de color (verde, rojo, ámbar…).

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Asistente;
 use App\Models\Reserva;
 use App\Models\ReservaGestion;
 use App\Models\ReservaServicio;
@@ -74,7 +75,11 @@ class ReservaGestionController extends Controller
     /*  Consultas de apoyo                                            */
     /* ------------------------------------------------------------ */
 
-    /** GET /reservas/responsables: administradores sociales que pueden ser responsables. */
+    /**
+     * GET /reservas/responsables: quién puede ser responsable de una reserva.
+     * Administradores sociales + los asistentes ACTIVOS de Social del equipo
+     * de quien consulta (si consulta un asistente, el equipo de su administrador).
+     */
     public function responsables(Request $request): JsonResponse
     {
         if ($denegado = $this->exigirRol($request, 'adminSocial')) {
@@ -83,9 +88,49 @@ class ReservaGestionController extends Controller
 
         $admins = User::whereHas('roles', fn ($q) => $q->where('nombre_rol', 'adminSocial'))
             ->orderBy('nombre_u')
-            ->get(['id_u', 'nombre_u', 'apellido_u']);
+            ->get(['id_u', 'nombre_u', 'apellido_u'])
+            ->map(fn (User $u) => [
+                'id_u' => $u->id_u,
+                'nombre_u' => $u->nombre_u,
+                'apellido_u' => $u->apellido_u,
+                'tipo' => 'administrador',
+            ]);
 
-        return response()->json(['responsables' => $admins]);
+        $idsAdmins = $admins->pluck('id_u')->all();
+
+        $asistentes = User::whereIn('id_u', $this->idsAsistentesSocial($request->user()))
+            ->whereNotIn('id_u', $idsAdmins)
+            ->orderBy('nombre_u')
+            ->get(['id_u', 'nombre_u', 'apellido_u'])
+            ->map(fn (User $u) => [
+                'id_u' => $u->id_u,
+                'nombre_u' => $u->nombre_u,
+                'apellido_u' => $u->apellido_u,
+                'tipo' => 'asistente',
+            ]);
+
+        return response()->json(['responsables' => $admins->concat($asistentes)->values()]);
+    }
+
+    /** IDs de usuario de los asistentes activos de Social del equipo de quien consulta. */
+    private function idsAsistentesSocial(?User $actor): array
+    {
+        if (! $actor) {
+            return [];
+        }
+
+        // Un asistente pertenece al equipo de SU administrador; un administrador, al suyo.
+        $idAdmin = Asistente::where('id_usuario', $actor->id_u)
+            ->where('modulo', 'social')
+            ->where('activo', true)
+            ->value('id_admin') ?? $actor->id_u;
+
+        return Asistente::where('id_admin', $idAdmin)
+            ->where('modulo', 'social')
+            ->where('activo', true)
+            ->pluck('id_usuario')
+            ->map(fn ($id) => (int) $id)
+            ->all();
     }
 
     /** GET /reservas/resumen: indicadores del panel principal (datos reales). */
@@ -822,7 +867,12 @@ class ReservaGestionController extends Controller
         ], CamposEvento::reglas($grupo));
     }
 
-    /** El responsable debe ser un administrador social. */
+    /**
+     * El responsable debe ser un administrador social o un asistente activo de
+     * Social del mismo equipo. Si la reserva ya tenía a alguien asignado (por
+     * ejemplo un asistente que luego se desactivó), se permite conservarlo para
+     * poder seguir guardando la planificación sin tener que cambiarlo.
+     */
     private function reglaResponsable(): Closure
     {
         return function (string $atributo, mixed $valor, Closure $fallar) {
@@ -832,9 +882,23 @@ class ReservaGestionController extends Controller
 
             $usuario = User::find($valor);
 
-            if (! $usuario || ! $usuario->hasRole('adminSocial')) {
-                $fallar('El responsable debe ser un administrador social.');
+            if ($usuario && $usuario->hasRole('adminSocial')) {
+                return;
             }
+
+            if ($usuario && in_array((int) $usuario->id_u, $this->idsAsistentesSocial(request()->user()), true)) {
+                return;
+            }
+
+            $idRese = (int) request()->route('id');
+            if ($idRese > 0 && (
+                ReservaGestion::where('id_rese', $idRese)->where('id_responsable', $valor)->exists()
+                || ReservaServicio::where('id_rese', $idRese)->where('id_responsable', $valor)->exists()
+            )) {
+                return;
+            }
+
+            $fallar('El responsable debe ser un administrador o un asistente activo de Social.');
         };
     }
 

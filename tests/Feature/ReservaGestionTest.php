@@ -581,3 +581,83 @@ it('el resumen del panel sale de datos reales y cambia al gestionar', function (
 
     expect($resumen->json('resumen.proximos.0.id_rese'))->toBe($id);   // la confirmada para dentro de 2 días va primero
 });
+
+
+
+/* ================================================================
+   Responsable: administradores y asistentes activos de Social
+================================================================ */
+
+function asistenteDe(User $admin, array $permisos = ['reservas' => 'editar'], bool $activo = true): User
+{
+    $usuario = userWithRole('asistente', 'social');
+
+    \App\Models\Asistente::create([
+        'id_admin' => $admin->id_u,
+        'id_usuario' => $usuario->id_u,
+        'modulo' => 'social',
+        'permisos' => $permisos,
+        'activo' => $activo,
+    ]);
+
+    return $usuario;
+}
+
+it('lista como responsables a los administradores y a los asistentes activos de su equipo', function () {
+    $admin = userWithRole('adminSocial', 'social');
+    $otroAdmin = userWithRole('adminSocial', 'social');
+    $activo = asistenteDe($admin);
+    $inactivo = asistenteDe($admin, ['reservas' => 'ver'], false);
+    $ajeno = asistenteDe($otroAdmin);
+
+    $resp = comoUsuario($admin)->getJson('/api/reservas/responsables')->assertOk();
+    $ids = collect($resp->json('responsables'))->pluck('id_u')->all();
+
+    expect($ids)->toContain($admin->id_u, $otroAdmin->id_u, $activo->id_u);
+    expect($ids)->not->toContain($inactivo->id_u);
+    expect($ids)->not->toContain($ajeno->id_u);
+    expect(collect($resp->json('responsables'))->firstWhere('id_u', $activo->id_u)['tipo'])->toBe('asistente');
+});
+
+it('un asistente con acceso a reservas ve el mismo equipo al elegir responsable', function () {
+    $admin = userWithRole('adminSocial', 'social');
+    $asistente = asistenteDe($admin, ['reservas' => 'ver']);
+    $companero = asistenteDe($admin);
+
+    $ids = collect(comoUsuario($asistente)->getJson('/api/reservas/responsables')->assertOk()->json('responsables'))->pluck('id_u')->all();
+
+    expect($ids)->toContain($admin->id_u, $asistente->id_u, $companero->id_u);
+});
+
+it('permite asignar un asistente activo como responsable y rechaza a uno inactivo o de otro equipo', function () {
+    $admin = userWithRole('adminSocial', 'social');
+    $otroAdmin = userWithRole('adminSocial', 'social');
+    $activo = asistenteDe($admin);
+    $inactivo = asistenteDe($admin, ['reservas' => 'ver'], false);
+    $ajeno = asistenteDe($otroAdmin);
+    $id = reservaDeCliente(userWithRole('cliente'));
+    $url = "/api/reservas/{$id}/gestion";
+
+    comoUsuario($admin)->putJson($url, ['id_responsable' => $activo->id_u])->assertOk();
+    expect(Reserva::find($id)->gestion->id_responsable)->toBe($activo->id_u);
+
+    comoUsuario($admin)->putJson($url, ['id_responsable' => $inactivo->id_u])
+        ->assertUnprocessable()->assertJsonValidationErrors(['id_responsable']);
+    comoUsuario($admin)->putJson($url, ['id_responsable' => $ajeno->id_u])
+        ->assertUnprocessable()->assertJsonValidationErrors(['id_responsable']);
+});
+
+it('conserva al responsable asignado aunque el asistente se desactive después', function () {
+    $admin = userWithRole('adminSocial', 'social');
+    $asistente = asistenteDe($admin);
+    $id = reservaDeCliente(userWithRole('cliente'));
+    $url = "/api/reservas/{$id}/gestion";
+
+    comoUsuario($admin)->putJson($url, ['id_responsable' => $asistente->id_u])->assertOk();
+
+    \App\Models\Asistente::where('id_usuario', $asistente->id_u)->update(['activo' => false]);
+
+    // Guardar otra cosa reenviando el mismo responsable no debe fallar.
+    comoUsuario($admin)->putJson($url, ['id_responsable' => $asistente->id_u, 'hora_inicio' => '15:00'])->assertOk();
+    expect(Reserva::find($id)->gestion->id_responsable)->toBe($asistente->id_u);
+});
