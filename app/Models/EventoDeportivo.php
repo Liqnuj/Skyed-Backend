@@ -90,7 +90,7 @@ class EventoDeportivo extends Model
             'patrocinador_id_p',
             'id_e',
             'id_p'
-        )->withPivot('detalle');
+        )->withPivot('detalle', 'nivel', 'tipos_aporte');
     }
 
     /**

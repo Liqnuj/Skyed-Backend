@@ -59,7 +59,8 @@ class EventoDeportivoResource extends JsonResource
                 $this->whenLoaded('categorias')
             ),
 
-            'patrocinadores' => PatrocinadorResource::collection(
+            // Sin datos de contacto: este Resource también llega a la parte pública.
+            'patrocinadores' => PatrocinadorPublicoResource::collection(
                 $this->whenLoaded('patrocinadores')
             ),
         ];

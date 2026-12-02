@@ -30,6 +30,6 @@ class Patrocinador extends Model
             'evento_id_e',
             'id_p',
             'id_e'
-        )->withPivot('detalle');
+        )->withPivot('detalle', 'nivel', 'tipos_aporte');
     }
 }
