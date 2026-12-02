@@ -14,9 +14,9 @@ class ResetPasswordRequest extends FormRequest
 
     protected function prepareForValidation(): void
     {
-        if (is_string($this->correo_u)) {
-            $this->merge(['correo_u' => ReglasUsuario::normalizarCorreo($this->correo_u)]);
-        }
+        $this->merge(ReglasUsuario::limpiar($this->only([
+            'correo_u', 'tipo_documento_u', 'documento_u',
+        ])));
     }
 
     public function rules(): array
@@ -25,7 +25,13 @@ class ResetPasswordRequest extends FormRequest
             // Por correo, o por tipo y número de documento (sin exponer el correo).
             'correo_u' => 'required_without:documento_u|nullable|email',
             'tipo_documento_u' => 'required_with:documento_u|nullable|string|max:30',
-            'documento_u' => 'required_without:correo_u|nullable|digits_between:5,12',
+            'documento_u' => [
+                'required_without:correo_u',
+                'nullable',
+                'string',
+                'max:12',
+                'regex:' . ReglasUsuario::patronDocumento($this->input('tipo_documento_u')),
+            ],
             'token' => 'required|string',
             // Misma regla que el registro y que la pantalla de recuperación.
             'contrasena_u' => ReglasUsuario::contrasena(),

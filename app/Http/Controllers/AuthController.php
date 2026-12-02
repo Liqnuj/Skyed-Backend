@@ -189,10 +189,22 @@ class AuthController extends Controller
      */
     public function verificarCodigo(Request $request): JsonResponse
     {
+        $tipoDocumento = $request->input('tipo_documento_u');
+        $request->merge(ReglasUsuario::limpiar(
+            $request->only(['documento_u', 'tipo_documento_u']),
+            is_string($tipoDocumento) ? $tipoDocumento : null,
+        ));
+
         $request->validate([
             'correo_u' => 'required_without:documento_u|nullable|email',
             'tipo_documento_u' => 'required_with:documento_u|nullable|string|max:30',
-            'documento_u' => 'required_without:correo_u|nullable|digits_between:5,12',
+            'documento_u' => [
+                'required_without:correo_u',
+                'nullable',
+                'string',
+                'max:12',
+                'regex:' . ReglasUsuario::patronDocumento($tipoDocumento),
+            ],
             'token' => 'required|string'
         ]);
 
@@ -368,7 +380,7 @@ class AuthController extends Controller
 
         if (!empty($datos['documento_u'])) {
             return User::where('tipo_documento_u', $datos['tipo_documento_u'] ?? '')
-                ->where('documento_u', (int) $datos['documento_u'])
+                ->where('documento_u', (string) $datos['documento_u'])
                 ->first();
         }
 
@@ -414,13 +426,12 @@ class AuthController extends Controller
     public function updatePerfil(Request $request): JsonResponse
     {
         $user = $request->user();
+        $tipoDocumento = $request->input('tipo_documento_u', $user->tipo_documento_u);
 
-        // Mismas reglas que el registro (antes aquí se podía poner un
-        // nombre con números, un teléfono con letras o un documento con
-        // decimales, que además rompía la columna numérica).
+        // Mismas reglas que el registro antes de validar los datos del perfil.
         $request->merge(ReglasUsuario::limpiar($request->only([
             'nombre_u', 'apellido_u', 'telefono_u', 'documento_u', 'correo_u', 'ciudad_u',
-        ])));
+        ]), $tipoDocumento));
 
         $validated = $request->validate([
             'nombre_u' => ['sometimes', 'required', 'string', 'max:50', 'regex:' . ReglasUsuario::NOMBRE],
@@ -430,7 +441,14 @@ class AuthController extends Controller
             'ciudad_u' => 'sometimes|nullable|string|max:80',
             'tipo_documento_u' => 'sometimes|required|string|max:30',
             'rh_u' => 'sometimes|nullable|string|in:O+,O-,A+,A-,B+,B-,AB+,AB-',
-            'documento_u' => 'sometimes|required|integer|digits_between:5,12|unique:usuario,documento_u,' . $user->id_u . ',id_u',
+            'documento_u' => [
+                'sometimes',
+                'required',
+                'string',
+                'max:12',
+                'regex:' . ReglasUsuario::patronDocumento($tipoDocumento),
+                'unique:usuario,documento_u,' . $user->id_u . ',id_u',
+            ],
             'fecha_nacimiento_u' => 'sometimes|required|date|after:1900-01-01|before_or_equal:' . ReglasUsuario::fechaMaximaNacimiento(),
         ], ReglasUsuario::mensajes());
 

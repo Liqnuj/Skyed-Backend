@@ -22,6 +22,19 @@ class ReglasUsuario
     /** Edad mínima para registrarse (igual que RegisterPage.tsx). */
     public const EDAD_MINIMA = 10;
 
+    public static function esPasaporte(mixed $tipoDocumento): bool
+    {
+        return is_string($tipoDocumento)
+            && in_array(mb_strtolower(trim($tipoDocumento)), ['pa', 'pasaporte'], true);
+    }
+
+    public static function patronDocumento(mixed $tipoDocumento): string
+    {
+        return self::esPasaporte($tipoDocumento)
+            ? '/^[A-Z]{2}\d{6,7}$/'
+            : '/^\d{5,12}$/';
+    }
+
     /**
      * Correo en minúsculas y sin espacios. PostgreSQL compara textos
      * distinguiendo mayúsculas, así que sin esto "Ana@Gmail.com" no podía
@@ -43,9 +56,9 @@ class ReglasUsuario
     }
 
     /**
-     * Busca un usuario por correo O por número de documento.
-     * Si el texto tiene "@" se trata como correo; si no, como documento
-     * (se aceptan puntos de miles y espacios: "1.058.353.445").
+     * Busca un usuario por correo o documento numérico/alfanumérico.
+     * Acepta puntos de miles y espacios en documentos numéricos, además de
+     * pasaportes en minúsculas o mayúsculas.
      */
     public static function buscarPorIdentificacion(?string $identificacion): ?User
     {
@@ -61,7 +74,9 @@ class ReglasUsuario
 
         $documento = preg_replace('/[\s.]/', '', $identificacion);
 
-        if (!ctype_digit($documento) || strlen($documento) > 12) {
+        if (preg_match('/^[A-Z]{2}\d{6,7}$/i', $documento)) {
+            $documento = strtoupper($documento);
+        } elseif (!ctype_digit($documento) || strlen($documento) > 12) {
             return null;
         }
 
@@ -82,8 +97,8 @@ class ReglasUsuario
         };
     }
 
-    /** Quita espacios de más en nombres y separadores en números. */
-    public static function limpiar(array $datos): array
+    /** Normaliza nombres, separadores de números y formato de pasaportes. */
+    public static function limpiar(array $datos, mixed $tipoDocumento = null): array
     {
         foreach (['nombre_u', 'apellido_u', 'ciudad_u'] as $campo) {
             if (isset($datos[$campo]) && is_string($datos[$campo])) {
@@ -99,9 +114,11 @@ class ReglasUsuario
         // Documento: "1.052.345.678" → "1052345678". Los puntos solo se
         // quitan si son separadores de miles; "1234567.5" se deja igual para
         // que la validación lo rechace (si no, se guardaría otro número).
-        if (isset($datos['documento_u']) && is_string($datos['documento_u'])) {
-            $documento = preg_replace('/\s/', '', $datos['documento_u']);
-            if (preg_match('/^\d{1,3}(\.\d{3})+$/', $documento)) {
+        if (isset($datos['documento_u']) && (is_string($datos['documento_u']) || is_int($datos['documento_u']))) {
+            $documento = preg_replace('/\s/u', '', (string) $datos['documento_u']);
+            if (self::esPasaporte($datos['tipo_documento_u'] ?? $tipoDocumento)) {
+                $documento = strtoupper($documento);
+            } elseif (preg_match('/^\d{1,3}(\.\d{3})+$/', $documento)) {
                 $documento = str_replace('.', '', $documento);
             }
             $datos['documento_u'] = $documento;
@@ -125,8 +142,8 @@ class ReglasUsuario
         return [
             'tipo_documento_u.required' => 'Selecciona el tipo de documento.',
             'documento_u.required' => 'El número de documento es obligatorio.',
-            'documento_u.integer' => 'El documento solo puede tener números.',
-            'documento_u.digits_between' => 'El documento debe tener entre 5 y 12 dígitos.',
+            'documento_u.regex' => 'El documento no tiene un formato válido para el tipo seleccionado.',
+            'documento_u.max' => 'El documento no puede superar 12 caracteres.',
             'documento_u.unique' => 'Este documento ya se encuentra registrado en el sistema.',
             'nombre_u.required' => 'El nombre es obligatorio.',
             'nombre_u.regex' => 'El nombre solo puede tener letras y espacios.',

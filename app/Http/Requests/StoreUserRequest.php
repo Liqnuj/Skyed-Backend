@@ -23,7 +23,13 @@ class StoreUserRequest extends FormRequest
     {
         return [
             'tipo_documento_u' => 'required|string|max:30',
-            'documento_u' => 'required|integer|digits_between:5,12|unique:usuario,documento_u',
+            'documento_u' => [
+                'required',
+                'string',
+                'max:12',
+                'regex:' . ReglasUsuario::patronDocumento($this->input('tipo_documento_u')),
+                'unique:usuario,documento_u',
+            ],
             'nombre_u' => ['required', 'string', 'max:50', 'regex:' . ReglasUsuario::NOMBRE],
             'apellido_u' => ['required', 'string', 'max:50', 'regex:' . ReglasUsuario::NOMBRE],
             'rh_u' => ['required', 'string', Rule::in(ReglasUsuario::RH)],
