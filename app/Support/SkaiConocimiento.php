@@ -291,11 +291,10 @@ GUÍA DEL PANEL ADMIN DEPORTIVO (/deportivo/admin). Menú lateral: Inicio, Event
 - Control de acceso (día del evento): **Control de acceso**, **Escanear con la cámara** o escribir el **Código del QR** para validar la entrada.
 - Resultados: **Resultados** y **Registrar resultado**: evento, participante, **Tiempo final (hh:mm:ss)**, posición general, estado y, si aplica, categoría y posición en la categoría.
 - Copias de seguridad: **Copias de seguridad** en el menú lateral.
-  1. Marcar lo que se quiere respaldar, o **Seleccionar todo**.
-  2. Pulsar **Crear y descargar copia**: se descarga un archivo .zip con los datos (también en CSV para Excel). No incluye contraseñas.
-  3. En **Copias guardadas** se puede volver a descargar, **Restaurar** o eliminar cada copia.
-  4. **Restaurar** recupera lo borrado o cambiado sin borrar lo nuevo; pide escribir RESTAURAR y antes hace una copia automática del estado actual.
-  Cada administrador respalda solo su módulo; el super administrador también los dos módulos, usuarios y roles.
+  1. Las copias son generales: siempre guardan todos los datos de SKYED (Deportivo, Social, usuarios y roles).
+  2. Pulsar **Crear y descargar copia general**: se descarga un archivo .zip con los datos (también en CSV para Excel).
+  3. En **Copias guardadas** cualquier administrador puede volver a descargarlas.
+  4. Solo el super administrador puede **Restaurar** o eliminar: restaurar BORRA todos los datos actuales y los reemplaza por los de la copia; pide escribir RESTAURAR y antes hace una copia automática del estado actual.
 - Usuarios: lista de personas registradas. Ajustes: datos del administrador, avisos y contraseña.
 TXT;
     }
@@ -317,11 +316,10 @@ GUÍA DEL PANEL ADMIN SOCIAL (/social/admin). Menú lateral: Inicio, Eventos, Re
   2. **Comenzar gestión** (pasa a "En proceso").
   3. Escribir la **Respuesta para el usuario** (y, si quiere, una nota interna que solo ve el equipo) y pulsar **Enviar respuesta**: queda "Resuelto".
 - Copias de seguridad: **Copias de seguridad** en el menú lateral.
-  1. Marcar lo que se quiere respaldar, o **Seleccionar todo**.
-  2. Pulsar **Crear y descargar copia**: se descarga un archivo .zip con los datos (también en CSV para Excel). No incluye contraseñas.
-  3. En **Copias guardadas** se puede volver a descargar, **Restaurar** o eliminar cada copia.
-  4. **Restaurar** recupera lo borrado o cambiado sin borrar lo nuevo; pide escribir RESTAURAR y antes hace una copia automática del estado actual.
-  Cada administrador respalda solo su módulo; el super administrador también los dos módulos, usuarios y roles.
+  1. Las copias son generales: siempre guardan todos los datos de SKYED (Deportivo, Social, usuarios y roles).
+  2. Pulsar **Crear y descargar copia general**: se descarga un archivo .zip con los datos (también en CSV para Excel).
+  3. En **Copias guardadas** cualquier administrador puede volver a descargarlas.
+  4. Solo el super administrador puede **Restaurar** o eliminar: restaurar BORRA todos los datos actuales y los reemplaza por los de la copia; pide escribir RESTAURAR y antes hace una copia automática del estado actual.
 - Usuarios: lista de clientes. Ajustes: datos del administrador, avisos y contraseña.
 TXT;
     }

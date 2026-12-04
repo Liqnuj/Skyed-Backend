@@ -26,21 +26,25 @@ class GestorCopias
 {
     private const CARPETA = 'copias-seguridad';
 
-    public const VERSION_FORMATO = 1;
+    /** 2: copias generales que incluyen la contraseña cifrada de cada cuenta. */
+    public const VERSION_FORMATO = 2;
 
     /** La aplicación guarda en UTC; lo que lee una persona va en hora de Colombia. */
     public const ZONA_HORARIA = 'America/Bogota';
 
-    /** Crea la copia de estos conjuntos y deja su registro. */
-    public static function crear(array $conjuntos, ?User $autor, string $origen = 'manual'): CopiaSeguridad
+    /** Crea una copia general (todos los datos de SKYED) y deja su registro. */
+    public static function crear(?array $conjuntos = null, ?User $autor = null, string $origen = 'manual'): CopiaSeguridad
     {
+        // Las copias siempre son GENERALES: todos los datos de SKYED, sin importar
+        // lo que se pida (el parámetro se conserva para no romper llamadas viejas).
+        $conjuntos = array_keys(CatalogoCopias::conjuntos());
         $ahora = now();
         $local = $ahora->copy()->setTimezone(self::ZONA_HORARIA);
-        $alcance = CatalogoCopias::alcance($conjuntos);
+        $alcance = 'general';
         $datos = [];
         $tablas = [];
 
-        foreach (self::ordenarPorDependencias(CatalogoCopias::tablasDe($conjuntos)) as $tabla) {
+        foreach (self::ordenarPorDependencias(CatalogoCopias::tablasGenerales()) as $tabla) {
             $privadas = array_flip(CatalogoCopias::COLUMNAS_PRIVADAS[$tabla] ?? []);
             $filas = DB::table($tabla)->get()
                 ->map(fn ($fila) => array_diff_key((array) $fila, $privadas))
@@ -85,37 +89,61 @@ class GestorCopias
     }
 
     /**
-     * Recupera los datos de la copia. Solo agrega lo que falta y actualiza lo
-     * que cambió: lo creado después de la copia NO se borra. Antes hace una
-     * copia del estado actual, y si algo falla no se aplica ningún cambio.
+     * Restauración COMPLETA: borra todos los datos actuales y los reemplaza por
+     * los de la copia (lo creado después de la copia desaparece). Antes guarda
+     * una copia del estado actual, y si algo falla no se aplica ningún cambio.
+     * Las sesiones abiertas y el registro de copias no se tocan.
      *
      * @return array{tablas: array<string,int>, registros: int, copia_previa: CopiaSeguridad}
      */
     public static function restaurar(CopiaSeguridad $copia, ?User $autor): array
     {
-        $datos = self::leerDatos($copia);
-        $conjuntos = $copia->conjuntos_cs;
-        // Solo tablas de los conjuntos de la copia: aunque el archivo traiga
-        // otras, no se tocan.
-        $tablas = self::ordenarPorDependencias(CatalogoCopias::tablasDe($conjuntos));
+        if ($copia->alcance_cs !== 'general') {
+            throw new RuntimeException(
+                'Esta copia es de un solo módulo (formato anterior) y no se puede restaurar. Restaura una copia general.'
+            );
+        }
 
-        $previa = self::crear($conjuntos, $autor, 'previa_restauracion');
+        $datos = self::leerDatos($copia);
+        $tablas = self::ordenarPorDependencias(CatalogoCopias::tablasGenerales());
+
+        // Las copias de antes no traían contraseñas: quien siga existiendo conserva la suya.
+        $contrasenasActuales = DB::table('usuario')->pluck('contrasena_u', 'id_u')->all();
+
+        $previa = self::crear(null, $autor, 'previa_restauracion');
+        // Quién creó cada copia (se suelta mientras se reemplazan los usuarios y se recupera al final).
+        $autoresCopias = DB::table('copia_seguridad')->whereNotNull('id_u')->pluck('id_u', 'id_cs')->all();
         $resumen = [];
 
         try {
-            DB::transaction(function () use ($tablas, $datos, &$resumen) {
+            DB::transaction(function () use ($tablas, $datos, $contrasenasActuales, &$resumen) {
+                DB::table('copia_seguridad')->update(['id_u' => null]);
+
+                // 1. Se borra todo lo actual, de las tablas "hijas" a las "padres".
+                foreach (array_reverse($tablas) as $tabla) {
+                    DB::table($tabla)->delete();
+                }
+
+                // 2. Se cargan los datos de la copia, de las "padres" a las "hijas".
                 foreach ($tablas as $tabla) {
-                    $resumen[$tabla] = self::restaurarTabla($tabla, $datos[$tabla] ?? []);
+                    $resumen[$tabla] = self::insertarTabla($tabla, $datos[$tabla] ?? [], $contrasenasActuales);
                 }
             });
         } catch (QueryException $e) {
             Log::warning('Copia de seguridad: restauración fallida', ['copia' => $copia->id_cs, 'error' => $e->getMessage()]);
 
             throw new RuntimeException(
-                'No se pudo restaurar y no se cambió nada. Es posible que estos datos dependan de otros que ya no '
-                . 'existen (por ejemplo, un usuario o un evento) o que choquen con datos nuevos. '
-                . 'Restaura primero una copia que incluya esos datos.'
+                'No se pudo restaurar y no se cambió nada: el archivo de la copia no coincide con la estructura '
+                . 'actual de la base de datos. Intenta con una copia más reciente.'
             );
+        }
+
+        // 3. Cada copia recupera su autor si esa cuenta existe en los datos restaurados.
+        $existentes = array_flip(DB::table('usuario')->pluck('id_u')->all());
+        foreach ($autoresCopias as $idCopia => $idUsuario) {
+            if (isset($existentes[$idUsuario])) {
+                DB::table('copia_seguridad')->where('id_cs', $idCopia)->update(['id_u' => $idUsuario]);
+            }
         }
 
         foreach ($tablas as $tabla) {
@@ -278,12 +306,17 @@ class GestorCopias
             . "Contenido:\n{$tablas}\n"
             . "excel/  Los datos en CSV, para abrir en Excel.\n"
             . "datos/  Los datos en JSON. Es lo que se usa para restaurar: no los modifiques.\n\n"
-            . "No incluye contraseñas ni códigos de recuperación. Sí incluye datos personales:\n"
+            . "Es una copia GENERAL: al restaurarla, todos los datos actuales se borran y se reemplazan por estos.\n"
+            . "Incluye las contraseñas cifradas (nadie puede leerlas) y datos personales:\n"
             . "guarda este archivo en un lugar seguro y no lo compartas.\n";
     }
 
-    /** Inserta lo que falta y actualiza lo que existe, según la llave primaria. */
-    private static function restaurarTabla(string $tabla, array $filas): int
+    /**
+     * Carga las filas de la copia en una tabla que ya quedó vacía.
+     *
+     * @param  array<int|string,string>  $contrasenasActuales  id_u => contraseña cifrada antes de restaurar
+     */
+    private static function insertarTabla(string $tabla, array $filas, array $contrasenasActuales = []): int
     {
         if (!$filas) {
             return 0;
@@ -292,25 +325,25 @@ class GestorCopias
         // Columnas actuales: si la tabla cambió después de la copia, se ignoran las
         // que ya no existen. Las privadas nunca se escriben desde un archivo.
         $columnas = array_diff(Schema::getColumnListing($tabla), CatalogoCopias::COLUMNAS_PRIVADAS[$tabla] ?? []);
-        $llave = self::llavePrimaria($tabla);
         $permitidas = array_flip($columnas);
         $limpias = array_map(fn (array $fila) => array_intersect_key($fila, $permitidas), $filas);
-        $actualizar = array_values(array_diff(array_keys($limpias[0]), $llave));
 
-        // Una cuenta que se borró vuelve con una contraseña imposible de adivinar
-        // (la copia no trae contraseñas): esa persona debe usar "¿Olvidaste tu
-        // contraseña?". Las cuentas que existen conservan la suya.
+        // Copias de antes (sin contraseñas): quien ya tenía cuenta conserva su contraseña; una
+        // cuenta que no existía vuelve con una imposible de adivinar y debe usar "¿Olvidaste
+        // tu contraseña?".
         if ($tabla === 'usuario') {
-            $contrasena = Hash::make(Str::random(40));
-            $limpias = array_map(fn (array $fila) => $fila + ['contrasena_u' => $contrasena], $limpias);
+            $azar = Hash::make(Str::random(40));
+            $limpias = array_map(function (array $fila) use ($contrasenasActuales, $azar) {
+                if (empty($fila['contrasena_u'])) {
+                    $fila['contrasena_u'] = $contrasenasActuales[$fila['id_u'] ?? ''] ?? $azar;
+                }
+
+                return $fila;
+            }, $limpias);
         }
 
         foreach (array_chunk($limpias, 200) as $lote) {
-            if ($actualizar) {
-                DB::table($tabla)->upsert($lote, $llave, $actualizar);
-            } else {
-                DB::table($tabla)->insertOrIgnore($lote);
-            }
+            DB::table($tabla)->insert($lote);
         }
 
         return count($limpias);

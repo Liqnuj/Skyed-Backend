@@ -63,8 +63,8 @@ Artisan::command('skyed:admin {correo} {--solo= : deportivo o social}', function
 
 // Copia automática de todo. Se programa abajo; también se puede correr a mano.
 Artisan::command('skyed:copia-seguridad {--conservar=14 : Cuántas copias automáticas conservar}', function () {
-    $conjuntos = array_keys(\App\Support\CatalogoCopias::conjuntos());
-    $copia = \App\Support\GestorCopias::crear($conjuntos, null, 'automatica');
+    // Copia general de todos los datos (las copias ya no se hacen por módulo).
+    $copia = \App\Support\GestorCopias::crear(null, null, 'automatica');
     $borradas = \App\Support\GestorCopias::podarAutomaticas(max(1, (int) $this->option('conservar')));
 
     $this->info("✓ Copia creada: {$copia->archivo_cs} ({$copia->registros_cs} registros).");

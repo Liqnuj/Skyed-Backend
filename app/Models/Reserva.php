@@ -28,6 +28,8 @@ class Reserva extends Model
         'creado_en_rese',
         'id_u',
         'id_tipo_eves',
+        // Qué evento es cuando el cliente eligió "Otro" en la cotización.
+        'tipo_evento_otro_rese',
         'id_er',
     ];
 

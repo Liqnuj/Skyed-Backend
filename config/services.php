@@ -59,4 +59,8 @@ return [
         'timeout' => (int) env('GEMINI_TIMEOUT', 25),
     ],
 
+    // WhatsApp del equipo de logística de SkyedSocial: allí llega cada cotización
+    // (código de país + número, sin "+", espacios ni guiones).
+    'whatsapp_logistica' => env('SKYED_WHATSAPP_LOGISTICA', '573177037517'),
+
 ];

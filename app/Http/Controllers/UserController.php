@@ -129,6 +129,22 @@ class UserController extends Controller
 
         $validated = $request->validated();
 
+        // El documento de identidad solo lo corrige el super administrador
+        // (ni el propio usuario ni un admin de módulo pueden cambiarlo).
+        $cambiaDocumento = (array_key_exists('documento_u', $validated) && (string) $validated['documento_u'] !== (string) $user->documento_u)
+            || (array_key_exists('tipo_documento_u', $validated) && (string) $validated['tipo_documento_u'] !== (string) $user->tipo_documento_u);
+        if ($cambiaDocumento && !$actor->esSuperAdmin()) {
+            return response()->json([
+                'message' => 'Solo el super administrador puede cambiar el documento de un usuario.',
+                'errors' => ['documento_u' => ['Solo el super administrador puede cambiar el documento.']],
+            ], 403);
+        }
+        unset($validated['documento_u'], $validated['tipo_documento_u']);
+        if ($cambiaDocumento) {
+            $validated['documento_u'] = $request->validated()['documento_u'] ?? $user->documento_u;
+            $validated['tipo_documento_u'] = $request->validated()['tipo_documento_u'] ?? $user->tipo_documento_u;
+        }
+
         if ($esPropio && ($validated['estado_u'] ?? 'activo') === 'inactivo') {
             return response()->json([
                 'message' => 'No puedes desactivar tu propia cuenta de administrador desde aquí'

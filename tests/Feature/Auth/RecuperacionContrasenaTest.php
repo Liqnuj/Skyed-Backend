@@ -71,26 +71,28 @@ it('acepta el código correcto y rechaza uno incorrecto', function () {
     postJson('/api/verificar-codigo', ['correo_u' => 'ana@example.com', 'token' => '482915'])->assertOk();
 });
 
-it('permite recuperar la cuenta con pasaporte alfanumérico', function () {
+it('ya no permite recuperar la cuenta con el documento: solo con el correo', function () {
     $user = usuarioConCodigo('482915');
-    $user->update([
+    $user->update(['tipo_documento_u' => 'pasaporte', 'documento_u' => 'AB5798015']);
+
+    postJson('/api/enviar-codigo-documento', [
         'tipo_documento_u' => 'pasaporte',
         'documento_u' => 'AB5798015',
-    ]);
+    ])->assertNotFound();
 
     postJson('/api/verificar-codigo', [
         'tipo_documento_u' => 'pasaporte',
-        'documento_u' => 'ab5798015',
+        'documento_u' => 'AB5798015',
         'token' => '482915',
-    ])->assertOk();
+    ])->assertStatus(422)->assertJsonValidationErrors('correo_u');
 
     postJson('/api/reset-password', [
         'tipo_documento_u' => 'pasaporte',
-        'documento_u' => 'ab5798015',
+        'documento_u' => 'AB5798015',
         'token' => '482915',
         'contrasena_u' => CLAVE_VALIDA,
         'contrasena_u_confirmation' => CLAVE_VALIDA,
-    ])->assertOk();
+    ])->assertStatus(422)->assertJsonValidationErrors('correo_u');
 });
 
 it('rechaza un código vencido', function () {

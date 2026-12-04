@@ -395,26 +395,23 @@ it('las rutas que usan las páginas públicas responden sin iniciar sesión', fu
     getJson('/api/servicios')->assertOk();
 });
 
-/* ---------------- Recuperar contraseña por documento ---------------- */
+/* ---------------- Recuperar contraseña: solo por correo ---------------- */
 
-it('recuperar por documento no revela el correo y permite terminar con el documento', function () {
+it('recupera la contraseña solo con el correo (la opción por documento se quitó)', function () {
     \Illuminate\Support\Facades\Mail::fake();
     $usuario = User::factory()->create(['tipo_documento_u' => 'cedula_ciudadania', 'documento_u' => 1077123456]);
 
-    $respuesta = $this->postJson('/api/enviar-codigo-documento', [
+    $this->postJson('/api/enviar-codigo-documento', [
         'tipo_documento_u' => 'cedula_ciudadania',
         'documento_u' => '1077123456',
-    ])->assertOk();
+    ])->assertNotFound();
 
-    expect($respuesta->json())->not->toHaveKey('email_real')
-        ->and($respuesta->json('email_enmascarado'))->not->toBe($usuario->correo_u);
-
+    $this->postJson('/api/enviar-codigo-recuperacion', ['correo_u' => $usuario->correo_u])->assertOk();
     $codigo = (string) $usuario->fresh()->codigo;
-    $identidad = ['tipo_documento_u' => 'cedula_ciudadania', 'documento_u' => '1077123456'];
 
-    $this->postJson('/api/verificar-codigo', $identidad + ['token' => $codigo])->assertOk();
-
-    $this->postJson('/api/reset-password', $identidad + [
+    $this->postJson('/api/verificar-codigo', ['correo_u' => $usuario->correo_u, 'token' => $codigo])->assertOk();
+    $this->postJson('/api/reset-password', [
+        'correo_u' => $usuario->correo_u,
         'token' => $codigo,
         'contrasena_u' => 'NuevaClave2026',
         'contrasena_u_confirmation' => 'NuevaClave2026',
