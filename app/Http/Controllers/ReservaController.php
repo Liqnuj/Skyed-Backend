@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\DB;
 use App\Services\NotificacionService;
 use App\Services\ReservaFlujo;
 use App\Services\ReservaTrazabilidad;
+use App\Support\CotizacionWhatsApp;
 use App\Support\ReservaDetalle;
 use App\Support\ReservaFechas;
 use App\Support\PermisosAsistente;
@@ -201,6 +202,10 @@ class ReservaController extends Controller
 
     public function store(Request $request)
     {
+        // Si el tipo elegido es "Otro", el cliente escribe qué evento es.
+        $tipoElegido = \App\Models\TipoEvento::find($request->input('id_tipo_eves'));
+        $esOtro = $tipoElegido && mb_strtolower(trim((string) $tipoElegido->nombre_tipo_eves)) === 'otro';
+
         $validated = $request->validate([
                     // id_u ya no se recibe: la reserva siempre queda a nombre del usuario
                     // autenticado. Antes se exigía en el body (aunque se ignoraba al guardar).
@@ -208,9 +213,18 @@ class ReservaController extends Controller
                     // "Hoy" según Colombia (el servidor trabaja en UTC y a partir de las 7 p. m. ya es "mañana").
                     'fecha_evento_rese' => 'required|date|after_or_equal:' . ReservaFechas::hoy(),
                     'invitados_rese' => 'required|integer|min:1|max:100000',
-                    'presupuesto_rese' => 'required|numeric|min:0|max:9999999999',
+                    // Presupuesto mínimo de $5.000.000 COP (el cliente puede escribir el valor exacto).
+                    'presupuesto_rese' => 'required|numeric|min:' . CotizacionWhatsApp::PRESUPUESTO_MINIMO . '|max:9999999999',
                     'ubicacion_rese' => 'required|string|max:120',
-                    'Observaciones_rese' => 'required|string|max:255', // También puedes poner 'nullable' si no es obligatorio
+                    // "Tu visión" es opcional en el formulario.
+                    'Observaciones_rese' => 'nullable|string|max:255',
+                    'tipo_evento_otro_rese' => [$esOtro ? 'required' : 'nullable', 'string', 'min:3', 'max:60'],
+                    // Datos de contacto que escribió el cliente (van en el mensaje de WhatsApp).
+                    'contacto' => 'nullable|array',
+                    'contacto.nombre' => 'nullable|string|max:50',
+                    'contacto.apellido' => 'nullable|string|max:50',
+                    'contacto.telefono' => 'nullable|string|max:20',
+                    'contacto.correo' => 'nullable|email|max:80',
                     'id_er' => 'nullable|exists:evento_realizado,id_er', // Aquí está la corrección principal
                     'nombre_rese' => 'nullable|string|max:80', // Nombre que el cliente le pone a su reserva
 
@@ -222,11 +236,16 @@ class ReservaController extends Controller
                     'servicios_solicitados.*.id_s' => 'nullable|integer|exists:servicio,id_s',
                     'servicios_solicitados.*.nombre_servicio' => 'required_without:servicios_solicitados.*.id_s|nullable|string|max:100',
                     'servicios_solicitados.*.cantidad' => 'nullable|integer|min:1|max:1000',
+                ], [
+                    'presupuesto_rese.min' => 'El presupuesto mínimo es de $5.000.000 COP.',
+                    'tipo_evento_otro_rese.required' => 'Escribe qué tipo de evento quieres celebrar.',
+                    'tipo_evento_otro_rese.min' => 'Describe el tipo de evento con al menos 3 letras.',
                 ]);
 
         $reserva = DB::transaction(function () use (
             $validated,
-            $request
+            $request,
+            $esOtro
         ) {
         $reserva = Reserva::create([
                         'fecha_evento_rese' => $validated['fecha_evento_rese'],
@@ -236,7 +255,7 @@ class ReservaController extends Controller
                         'invitados_rese' => $validated['invitados_rese'],
                         'presupuesto_rese' => $validated['presupuesto_rese'],
                         'ubicacion_rese' => $validated['ubicacion_rese'],
-                        'Observaciones_rese' => $validated['Observaciones_rese'],
+                        'Observaciones_rese' => trim((string) ($validated['Observaciones_rese'] ?? '')),
                         // El total lo define el administrador al revisar la reserva
                         // (PUT /reservas/{id}); el cliente no lo puede fijar.
                         'total_rese' => 0,
@@ -246,8 +265,9 @@ class ReservaController extends Controller
                             ? trim($validated['nombre_rese'])
                             : null,
                         'id_u' => $request->user()->id_u,
-                        'id_tipo_eves' => $validated['id_tipo_eves'], 
-                        'id_er' => $validated['id_er'] ?? null, 
+                        'id_tipo_eves' => $validated['id_tipo_eves'],
+                        'tipo_evento_otro_rese' => $esOtro ? trim((string) $validated['tipo_evento_otro_rese']) : null,
+                        'id_er' => $validated['id_er'] ?? null,
                     ]);
 
             // Ficha administrativa vacía: así la reserva llega a la bandeja del admin.
@@ -298,9 +318,28 @@ class ReservaController extends Controller
             report($e);
         }
 
+        // Mensaje para el WhatsApp de logística con toda la cotización (SKYED no maneja dinero).
+        $usuario = $request->user();
+        $contacto = array_merge([
+            'nombre' => $usuario->nombre_u,
+            'apellido' => $usuario->apellido_u,
+            'telefono' => $usuario->telefono_u,
+            'correo' => $usuario->correo_u,
+        ], array_filter($validated['contacto'] ?? [], fn ($v) => trim((string) $v) !== ''));
+        $mensaje = CotizacionWhatsApp::mensaje(
+            $reserva->loadMissing('tipoEvento'),
+            $contacto,
+            $reserva->servicios()->pluck('nombre_servicio')->filter()->values()->all(),
+        );
+
         return response()->json([
             'message' => 'Reserva creada correctamente',
-            'reserva' => $reserva
+            'reserva' => $reserva,
+            'whatsapp' => [
+                'numero' => CotizacionWhatsApp::numero(),
+                'mensaje' => $mensaje,
+                'url' => CotizacionWhatsApp::enlace($mensaje),
+            ],
         ], 201);
     }
 
@@ -457,7 +496,7 @@ class ReservaController extends Controller
     /**
  * POST /reservas/{id}/cancelar (solo el dueño de la reserva).
  *
- * Solo se puede cancelar una reserva pendiente o confirmada cuyo evento
+ * Solo se puede cancelar una reserva pendiente (confirmada ya no) cuyo evento
  * todavía no haya pasado. Body: motivo (opcional).
  */
 public function cancelar(Request $request, $id)
@@ -477,7 +516,12 @@ public function cancelar(Request $request, $id)
             return ['http' => 403, 'message' => 'Solo puedes cancelar tus propias reservas.'];
         }
 
-        if (!in_array($reserva->estado_rese, ['pendiente', 'confirmada'], true)) {
+        // Política: una vez confirmada, la reserva no se cancela ni tiene devolución.
+        if ($reserva->estado_rese === 'confirmada') {
+            return ['http' => 422, 'message' => 'Tu reserva ya fue confirmada: según la política de SKYED ya no se puede cancelar ni tiene devolución. Si necesitas ayuda, escríbenos por PQRS.'];
+        }
+
+        if ($reserva->estado_rese !== 'pendiente') {
             return ['http' => 422, 'message' => 'Esta reserva ya no se puede cancelar.'];
         }
 

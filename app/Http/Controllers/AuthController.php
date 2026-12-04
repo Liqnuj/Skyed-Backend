@@ -6,7 +6,6 @@ use App\Http\Requests\Auth\RegisterRequest;
 use App\Http\Requests\Auth\LoginRequest;
 use App\Http\Requests\Auth\ForgotPasswordRequest;
 use App\Http\Requests\Auth\ResetPasswordRequest;
-use App\Http\Requests\ForgotPasswordDocumentRequest;
 use Illuminate\Support\Facades\Password;
 use App\Mail\CodigoVerificacionMail;
 use App\Models\User;
@@ -99,50 +98,6 @@ class AuthController extends Controller
     }
 
     /**
-     * Recuperación de contraseña mediante documento (tipo y número).
-     */
-    public function enviarCodigoPorDocumento(ForgotPasswordDocumentRequest $request): JsonResponse
-    {
-        $validated = $request->validated();
-
-        // 1. Buscar al usuario por documento
-        $user = User::where('tipo_documento_u', $validated['tipo_documento_u'])
-                    ->where('documento_u', $validated['documento_u'])
-                    ->first();
-
-        if (!$user) {
-            return response()->json([
-                'message' => 'No se encontró ninguna cuenta asociada a este documento.'
-            ], 404);
-        }
-
-        $codigoGenerado = random_int(100000, 999999);
-        $user->codigo = $codigoGenerado;
-        $user->codigo_expira_at = now()->addMinutes(15);
-        $user->save();
-        RateLimiter::clear($this->claveIntentosCodigo($user));
-        
-        $emailParts = explode('@', $user->correo_u);
-        $emailEnmascarado = substr($emailParts[0], 0, 2) . '***@' . $emailParts[1];
-
-        try {
-            Mail::to($user->correo_u)->send(new CodigoVerificacionMail((string)$codigoGenerado));
-        } catch (\Exception $e) {
-            return response()->json([
-                'message' => 'No hay conexión a internet o el servidor de correos no responde. Por favor, intenta de nuevo.'
-            ], 500);
-        }
-
-        // PRIVACIDAD: antes también se devolvía 'email_real', o sea que cualquiera que
-        // escribiera un número de documento obtenía el correo completo de esa persona.
-        // Los pasos siguientes ahora aceptan el documento en lugar del correo.
-        return response()->json([
-            'message' => 'Código de verificación enviado con éxito',
-            'email_enmascarado' => $emailEnmascarado
-        ], 200);
-    }
-
-    /**
      * Solicitar enlace/código de recuperación de contraseña.
      */
     public function forgotPassword(ForgotPasswordRequest $request): JsonResponse
@@ -189,26 +144,16 @@ class AuthController extends Controller
      */
     public function verificarCodigo(Request $request): JsonResponse
     {
-        $tipoDocumento = $request->input('tipo_documento_u');
-        $request->merge(ReglasUsuario::limpiar(
-            $request->only(['documento_u', 'tipo_documento_u']),
-            is_string($tipoDocumento) ? $tipoDocumento : null,
-        ));
-
+        // La recuperación es solo por correo (se quitó la opción por documento).
         $request->validate([
-            'correo_u' => 'required_without:documento_u|nullable|email',
-            'tipo_documento_u' => 'required_with:documento_u|nullable|string|max:30',
-            'documento_u' => [
-                'required_without:correo_u',
-                'nullable',
-                'string',
-                'max:12',
-                'regex:' . ReglasUsuario::patronDocumento($tipoDocumento),
-            ],
-            'token' => 'required|string'
+            'correo_u' => 'required|email',
+            'token' => 'required|string',
+        ], [
+            'correo_u.required' => 'El correo es obligatorio.',
+            'correo_u.email' => 'Ingresa un correo electrónico válido.',
         ]);
 
-        $user = $this->usuarioDeRecuperacion($request->only(['correo_u', 'tipo_documento_u', 'documento_u']));
+        $user = $this->usuarioDeRecuperacion($request->only(['correo_u']));
 
         if ($error = $this->validarCodigoRecuperacion($user, $request->token)) {
             return $error;
@@ -371,20 +316,12 @@ class AuthController extends Controller
         return null;
     }
 
-    /** Quién recupera la contraseña: por correo o por tipo y número de documento. */
+    /** Quién recupera la contraseña: se identifica solo con su correo. */
     private function usuarioDeRecuperacion(array $datos): ?User
     {
-        if (!empty($datos['correo_u'])) {
-            return ReglasUsuario::buscarPorCorreo((string) $datos['correo_u']);
-        }
-
-        if (!empty($datos['documento_u'])) {
-            return User::where('tipo_documento_u', $datos['tipo_documento_u'] ?? '')
-                ->where('documento_u', (string) $datos['documento_u'])
-                ->first();
-        }
-
-        return null;
+        return empty($datos['correo_u'])
+            ? null
+            : ReglasUsuario::buscarPorCorreo((string) $datos['correo_u']);
     }
 
     private function claveIntentosCodigo(User $user): string
@@ -426,12 +363,26 @@ class AuthController extends Controller
     public function updatePerfil(Request $request): JsonResponse
     {
         $user = $request->user();
-        $tipoDocumento = $request->input('tipo_documento_u', $user->tipo_documento_u);
+
+        // El documento no se cambia desde el perfil: solo el super administrador
+        // puede corregirlo desde el panel de usuarios. Si el formulario lo envía
+        // sin cambios se ignora; si intenta cambiarlo, se rechaza.
+        $limpio = ReglasUsuario::limpiar($request->only(['tipo_documento_u', 'documento_u']), $user->tipo_documento_u);
+        $cambiaDocumento = ($request->has('documento_u') && (string) ($limpio['documento_u'] ?? '') !== (string) $user->documento_u)
+            || ($request->has('tipo_documento_u') && (string) $request->input('tipo_documento_u') !== (string) $user->tipo_documento_u);
+        if ($cambiaDocumento) {
+            return response()->json([
+                'message' => 'El documento no se puede cambiar desde tu perfil. Si tiene un error, comunícate con el administrador.',
+                'errors' => ['documento_u' => ['El documento no se puede cambiar desde tu perfil.']],
+            ], 422);
+        }
+        $request->request->remove('documento_u');
+        $request->request->remove('tipo_documento_u');
 
         // Mismas reglas que el registro antes de validar los datos del perfil.
         $request->merge(ReglasUsuario::limpiar($request->only([
-            'nombre_u', 'apellido_u', 'telefono_u', 'documento_u', 'correo_u', 'ciudad_u',
-        ]), $tipoDocumento));
+            'nombre_u', 'apellido_u', 'telefono_u', 'correo_u', 'ciudad_u',
+        ])));
 
         $validated = $request->validate([
             'nombre_u' => ['sometimes', 'required', 'string', 'max:50', 'regex:' . ReglasUsuario::NOMBRE],
@@ -439,16 +390,7 @@ class AuthController extends Controller
             'correo_u' => ['sometimes', 'required', 'email', 'max:80', ReglasUsuario::correoUnico($user->id_u)],
             'telefono_u' => 'sometimes|required|digits_between:7,15|unique:usuario,telefono_u,' . $user->id_u . ',id_u',
             'ciudad_u' => 'sometimes|nullable|string|max:80',
-            'tipo_documento_u' => 'sometimes|required|string|max:30',
             'rh_u' => 'sometimes|nullable|string|in:O+,O-,A+,A-,B+,B-,AB+,AB-',
-            'documento_u' => [
-                'sometimes',
-                'required',
-                'string',
-                'max:12',
-                'regex:' . ReglasUsuario::patronDocumento($tipoDocumento),
-                'unique:usuario,documento_u,' . $user->id_u . ',id_u',
-            ],
             'fecha_nacimiento_u' => 'sometimes|required|date|after:1900-01-01|before_or_equal:' . ReglasUsuario::fechaMaximaNacimiento(),
         ], ReglasUsuario::mensajes());
 

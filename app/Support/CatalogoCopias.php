@@ -4,14 +4,16 @@ namespace App\Support;
 
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
- * Qué se puede respaldar y quién puede hacerlo.
+ * Qué incluye una copia de seguridad y quién puede manejarla.
  *
- * Cada "conjunto" agrupa las tablas que tienen sentido juntas (una inscripción
- * sin su QR o su invitado queda incompleta). Si se agrega una tabla nueva al
- * proyecto hay que ponerla en un conjunto o en TABLAS_EXCLUIDAS: la prueba
- * CopiaSeguridadTest falla si queda alguna sin clasificar.
+ * Las copias son GENERALES: siempre llevan todos los datos de SKYED (los dos
+ * módulos y el sistema). Los "conjuntos" ya no se eligen: solo sirven para
+ * mostrar en el panel qué contiene la copia. Una tabla nueva entra sola en la
+ * copia (ver tablasGenerales); aun así hay que ponerla en un conjunto o en
+ * TABLAS_EXCLUIDAS: la prueba CopiaSeguridadTest falla si queda sin clasificar.
  */
 class CatalogoCopias
 {
@@ -84,8 +86,8 @@ class CatalogoCopias
             'conjuntos' => [
                 'usuarios' => [
                     'nombre' => 'Usuarios',
-                    'descripcion' => 'Cuentas de usuario, sin contraseñas ni códigos de recuperación.',
-                    'tablas' => ['usuario'],
+                    'descripcion' => 'Cuentas de usuario con su contraseña cifrada (nadie puede leerla), para que todos puedan entrar después de restaurar.',
+                    'tablas' => ['usuario', 'historial_contrasena'],
                 ],
                 'roles' => [
                     'nombre' => 'Roles y permisos',
@@ -97,6 +99,11 @@ class CatalogoCopias
                     'descripcion' => 'Notificaciones enviadas a los usuarios.',
                     'tablas' => ['notificaciones'],
                 ],
+                'reportes' => [
+                    'nombre' => 'Historial de reportes',
+                    'descripcion' => 'Qué reportes se descargaron, quién y cuándo.',
+                    'tablas' => ['reporte_descarga'],
+                ],
                 'centro_ayuda' => [
                     'nombre' => 'Centro de Ayuda',
                     'descripcion' => 'Categorías, artículos y valoraciones.',
@@ -106,9 +113,13 @@ class CatalogoCopias
         ],
     ];
 
-    /** Nunca salen en una copia. Al restaurar se conservan los valores actuales. */
+    /**
+     * Nunca salen en una copia. Los códigos de recuperación son temporales. La
+     * contraseña SÍ se incluye (cifrada): la restauración reemplaza todos los
+     * usuarios y sin ella nadie podría volver a entrar.
+     */
     public const COLUMNAS_PRIVADAS = [
-        'usuario' => ['contrasena_u', 'codigo', 'codigo_expira_at'],
+        'usuario' => ['codigo', 'codigo_expira_at'],
     ];
 
     /** Tablas que no se respaldan: técnicas, temporales o con credenciales. */
@@ -117,8 +128,7 @@ class CatalogoCopias
         'users',                 // Tabla por defecto de Laravel, sin uso (las cuentas están en "usuario")
         'copia_seguridad',       // El registro de las propias copias
         'password_reset_tokens', // Credenciales temporales
-        'personal_access_tokens',
-        'historial_contrasena',  // Contraseñas cifradas anteriores
+        'personal_access_tokens', // Sesiones abiertas: no se tocan al restaurar
     ];
 
     /** Todos los conjuntos: ['pqr' => ['nombre' => ..., 'tablas' => ..., 'grupo' => 'social'], ...] */
@@ -132,6 +142,33 @@ class CatalogoCopias
         }
 
         return $todos;
+    }
+
+    /**
+     * Todas las tablas que lleva una copia general: las de la base de datos
+     * menos las excluidas (así una tabla nueva queda incluida aunque nadie la
+     * haya clasificado todavía).
+     */
+    public static function tablasGenerales(): array
+    {
+        $existentes = array_column(Schema::getTables(), 'name');
+
+        return array_values(array_diff($existentes, self::TABLAS_EXCLUIDAS));
+    }
+
+    /** Crear y descargar copias: cualquier administrador (Deportivo, Social o super). */
+    public static function puedeVer(User $usuario): bool
+    {
+        return $usuario->esAdministrador();
+    }
+
+    /**
+     * Restaurar o eliminar copias: solo el super administrador, porque cambia
+     * los datos de los dos módulos a la vez.
+     */
+    public static function puedeRestaurar(User $usuario): bool
+    {
+        return $usuario->esSuperAdmin();
     }
 
     /** Claves de los grupos que puede manejar esta persona. */
@@ -164,11 +201,11 @@ class CatalogoCopias
         return array_diff($conjuntos, self::conjuntosPermitidos($usuario)) === [];
     }
 
-    /** Lo que se le muestra en el panel, con cuántos registros tiene cada conjunto. */
+    /** Lo que incluye una copia general, con cuántos registros tiene cada conjunto. */
     public static function paraMostrar(User $usuario): array
     {
         $grupos = [];
-        foreach (self::gruposPermitidos($usuario) as $clave) {
+        foreach (array_keys(self::GRUPOS) as $clave) {
             $grupo = self::GRUPOS[$clave];
             $conjuntos = [];
             foreach ($grupo['conjuntos'] as $claveConjunto => $conjunto) {
