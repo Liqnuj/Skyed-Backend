@@ -4,6 +4,7 @@ namespace App\Providers;
 
 use Illuminate\Foundation\Console\ServeCommand;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
@@ -30,6 +31,15 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        // Producción detrás de CloudPanel (HTTPS con Let's Encrypt): todos los
+        // enlaces que genera Laravel (fotos en /storage, correos) salen con https
+        // aunque el proxy le hable a Nginx por http. Evita el error de "Mixed
+        // Content". Solo aplica si APP_URL es https, así la prueba en red local
+        // (http://IP:puerto) sigue funcionando.
+        if ($this->app->isProduction() && str_starts_with((string) config('app.url'), 'https://')) {
+            URL::forceScheme('https');
+        }
+
         // Los ids de las rutas son numéricos. Sin esto, algo como
         // /api/inscripciones/abc llegaba al controlador (que espera int)
         // y respondía 500 con la traza del error en vez de un 404.

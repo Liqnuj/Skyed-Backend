@@ -120,7 +120,7 @@ class AuthController extends Controller
             ]
         );
 
-        $frontendUrl = config('app.frontend_reset_url', env('FRONTEND_URL', 'http://localhost:5173'));
+        $frontendUrl = rtrim(config('app.frontend_reset_url', config('app.frontend_url')), '/');
         $resetLink = "{$frontendUrl}/reset-password?token={$token}&email=" . urlencode($user->correo_u);
 
         Mail::raw(

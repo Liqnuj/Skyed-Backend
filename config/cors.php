@@ -18,12 +18,17 @@ return [
 
     'allowed_methods' => ['*'],
 
-    'allowed_origins' => array_filter([
-        env('FRONTEND_URL', 'http://localhost:5173'),
-        'http://localhost:3000',
-        'http://127.0.0.1:5173',
-        'http://127.0.0.1:3000',
-    ]),
+    // En producción solo se acepta el dominio del frontend (FRONTEND_URL);
+    // los orígenes de localhost quedan únicamente para desarrollo.
+    'allowed_origins' => array_values(array_filter(array_merge(
+        [rtrim((string) env('FRONTEND_URL', 'http://localhost:5173'), '/')],
+        env('APP_ENV') === 'production' ? [] : [
+            'http://localhost:5173',
+            'http://localhost:3000',
+            'http://127.0.0.1:5173',
+            'http://127.0.0.1:3000',
+        ],
+    ))),
 
     'allowed_origins_patterns' => [],
 

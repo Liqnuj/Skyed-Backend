@@ -1,0 +1,135 @@
+# docker-compose.prod.yml (Repositorio: Skyed-Backend)
+#
+# Docker Compose para PRODUCCIÓN - AA2 (Ruta A) / AA3
+# -----------------------------------------------------------------
+# Stack: API Laravel (PHP-FPM) + Nginx + PostgreSQL 18 + Redis + tareas programadas
+#
+# Diferencias con docker-compose.yml (desarrollo):
+#   - El código va DENTRO de la imagen (Dockerfile.prod), no montado como volumen.
+#   - Sin pgAdmin ni Mailpit. PostgreSQL y Redis NO publican puertos: solo se
+#     alcanzan dentro de la red interna de Docker.
+#   - La API solo se publica en 127.0.0.1: desde Internet únicamente se entra por
+#     el proxy inverso de CloudPanel (HTTPS). Para la prueba en red local (AA3-a)
+#     se cambia API_BIND=0.0.0.0 en el .env.production.
+#
+# Uso (en la carpeta del proyecto):
+#     cp .env.production.example .env.production   # y completar los valores
+#     docker compose --env-file .env.production -f docker-compose.prod.yml up -d --build
+#     docker compose --env-file .env.production -f docker-compose.prod.yml ps
+
+name: skyed-prod
+
+services:
+    #--- 1. API Laravel (PHP-FPM) ---#
+    api:
+        build:
+            context: .
+            dockerfile: .docker/php/Dockerfile.prod
+            target: production
+        image: skyed-api:prod
+        restart: unless-stopped
+        env_file: .env.production
+        environment:
+            # Este contenedor corre las migraciones pendientes y crea el enlace de storage al arrancar.
+            SKYED_PREPARAR: "true"
+            SKYED_MIGRAR: ${SKYED_MIGRAR:-true}
+        volumes:
+            # Archivos subidos por los usuarios (fotos, comprobantes, GPX, copias de seguridad).
+            - storage:/var/www/html/storage
+        depends_on:
+            db:
+                condition: service_healthy
+            redis:
+                condition: service_healthy
+        healthcheck:
+            # Sano cuando PHP-FPM ya escucha en el puerto 9000 (después de migrar y cachear).
+            test: ["CMD", "php", "-r", "exit(@fsockopen('127.0.0.1', 9000) ? 0 : 1);"]
+            interval: 15s
+            timeout: 5s
+            retries: 5
+            start_period: 60s
+        networks:
+            - interna
+
+    #--- 2. Tareas programadas (copia diaria 02:00, recordatorios 08:00, cierre de eventos) ---#
+    scheduler:
+        image: skyed-api:prod
+        restart: unless-stopped
+        env_file: .env.production
+        command: ["php", "artisan", "schedule:work"]
+        volumes:
+            - storage:/var/www/html/storage
+        depends_on:
+            api:
+                condition: service_healthy
+        networks:
+            - interna
+
+    #--- 3. Nginx de la API ---#
+    nginx_api:
+        build:
+            context: .
+            dockerfile: .docker/php/Dockerfile.prod
+            target: web
+        image: skyed-api-web:prod
+        restart: unless-stopped
+        ports:
+            # CloudPanel reenvía https://api.<dominio> -> http://127.0.0.1:8000
+            - "${API_BIND:-127.0.0.1}:${API_PORT:-8000}:80"
+        volumes:
+            # Solo lectura: Nginx sirve /storage/... pero nunca escribe.
+            - storage:/var/www/html/storage:ro
+        depends_on:
+            api:
+                condition: service_healthy
+        healthcheck:
+            # /up es la ruta de salud que trae Laravel.
+            test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/up >/dev/null || exit 1"]
+            interval: 30s
+            timeout: 5s
+            retries: 3
+        networks:
+            - interna
+
+    #--- 4. Base de datos (PostgreSQL 18) - sin puerto publicado ---#
+    db:
+        image: postgres:18-alpine
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: ${DB_DATABASE:?Falta DB_DATABASE en .env.production}
+            POSTGRES_USER: ${DB_USERNAME:?Falta DB_USERNAME en .env.production}
+            POSTGRES_PASSWORD: ${DB_PASSWORD:?Falta DB_PASSWORD en .env.production}
+        volumes:
+            # PostgreSQL 18 guarda los datos en /var/lib/postgresql (no en .../data).
+            - pgsql_data:/var/lib/postgresql
+        healthcheck:
+            test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME} -d ${DB_DATABASE}"]
+            interval: 10s
+            timeout: 5s
+            retries: 5
+        networks:
+            - interna
+
+    #--- 5. Redis (caché y sesiones) - sin puerto publicado ---#
+    redis:
+        image: redis:7-alpine
+        restart: unless-stopped
+        command: ["redis-server", "--appendonly", "yes"]
+        volumes:
+            - redis_data:/data
+        healthcheck:
+            test: ["CMD", "redis-cli", "ping"]
+            interval: 10s
+            timeout: 5s
+            retries: 5
+        networks:
+            - interna
+
+networks:
+    interna:
+        driver: bridge
+
+volumes:
+    pgsql_data:
+    storage:
+    redis_data:
