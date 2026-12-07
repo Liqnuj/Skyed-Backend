@@ -1,0 +1,99 @@
+# .docker/php/Dockerfile.prod
+#
+# Dockerfile de PRODUCCIÓN - API Laravel 13 (PHP 8.4 FPM + PostgreSQL)
+# ---------------------------------------------------------------------
+# AA2 - Ruta A. Construcción multi-etapa:
+#   1. base       -> PHP-FPM con las extensiones que usa SKYED (sin herramientas de desarrollo)
+#   2. build      -> instala Composer y las dependencias SIN las de desarrollo
+#                    (composer install --no-dev --optimize-autoloader)
+#   3. production -> imagen final de la API: código + vendor, sin Composer ni git
+#   4. web        -> Nginx con solo la carpeta public/ (archivos estáticos de Laravel)
+#
+# A diferencia del Dockerfile de desarrollo, aquí el código va DENTRO de la imagen
+# (no se monta como volumen): lo que se prueba en local es exactamente lo que corre
+# en el servidor.
+#
+# Se construye desde docker-compose.prod.yml:
+#     docker compose -f docker-compose.prod.yml up -d --build
+
+# =====================================================================
+# Etapa 1: base (PHP-FPM + extensiones)
+# =====================================================================
+FROM php:8.4-fpm AS base
+
+WORKDIR /var/www/html
+
+# Solo las librerías necesarias para compilar las extensiones de PHP.
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+        libpq-dev \
+        libzip-dev \
+        libpng-dev \
+        libjpeg62-turbo-dev \
+        libfreetype6-dev \
+        libonig-dev \
+        libxml2-dev \
+        libicu-dev \
+        unzip \
+    && docker-php-ext-configure gd --with-freetype --with-jpeg \
+    && docker-php-ext-install -j$(nproc) \
+        pdo_pgsql pgsql zip gd mbstring exif pcntl bcmath xml intl opcache \
+    && pecl install redis \
+    && docker-php-ext-enable redis \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /tmp/pear
+
+# php.ini-production es la configuración recomendada por PHP para servidores
+# (sin mostrar errores en pantalla). Encima va la nuestra.
+RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini"
+COPY ./.docker/php/produccion.ini /usr/local/etc/php/conf.d/zz-produccion.ini
+
+# =====================================================================
+# Etapa 2: build (dependencias de Composer sin las de desarrollo)
+# =====================================================================
+FROM base AS build
+
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+
+# Primero solo composer.json/lock: si no cambian, Docker reutiliza esta capa
+# y no vuelve a descargar todas las dependencias en cada despliegue.
+COPY composer.json composer.lock ./
+RUN composer install --no-dev --no-interaction --no-progress --prefer-dist \
+        --no-scripts --no-autoloader
+
+# Luego el código. El .dockerignore deja fuera .env, vendor, storage, tests, .git...
+COPY . .
+
+# Carpetas que Laravel necesita para escribir (storage no viaja en la imagen).
+RUN mkdir -p storage/app/public storage/app/private \
+        storage/framework/cache/data storage/framework/sessions \
+        storage/framework/views storage/framework/testing \
+        storage/logs bootstrap/cache \
+    && composer dump-autoload --no-dev --optimize --classmap-authoritative \
+    && php artisan package:discover --ansi
+
+# =====================================================================
+# Etapa 3: production (imagen final de la API)
+# =====================================================================
+FROM base AS production
+
+COPY --from=build --chown=www-data:www-data /var/www/html /var/www/html
+
+# Script de arranque: genera las cachés (config, rutas, vistas, eventos) con las
+# variables del .env de producción y, si se pide, corre las migraciones.
+COPY ./.docker/php/entrypoint.prod.sh /usr/local/bin/skyed-entrypoint
+RUN sed -i 's/\r$//' /usr/local/bin/skyed-entrypoint \
+    && chmod +x /usr/local/bin/skyed-entrypoint
+
+# PHP-FPM y Artisan corren como www-data (usuario sin privilegios), nunca como root.
+USER www-data
+
+ENTRYPOINT ["skyed-entrypoint"]
+CMD ["php-fpm"]
+
+# =====================================================================
+# Etapa 4: web (Nginx de la API con los archivos de public/)
+# =====================================================================
+FROM nginx:1.28-alpine AS web
+
+COPY --from=build /var/www/html/public /var/www/html/public
+COPY ./.docker/nginx/api.prod.conf /etc/nginx/conf.d/default.conf

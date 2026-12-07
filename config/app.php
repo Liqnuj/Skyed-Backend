@@ -55,6 +55,15 @@ return [
     'url' => env('APP_URL', 'http://localhost'),
 
     /*
+    | URL pública del frontend (React). Se usa en los enlaces de los correos
+    | (restablecer contraseña). Debe leerse con config() y no con env() fuera
+    | de config/: con "php artisan config:cache" (producción) env() puede
+    | devolver null y el enlace saldría con localhost.
+    */
+
+    'frontend_url' => env('FRONTEND_URL', 'http://localhost:5173'),
+
+    /*
     |--------------------------------------------------------------------------
     | Application Timezone
     |--------------------------------------------------------------------------
