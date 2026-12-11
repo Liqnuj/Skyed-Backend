@@ -59,6 +59,17 @@ return [
         'timeout' => (int) env('GEMINI_TIMEOUT', 25),
     ],
 
+    // Respaldo de SKAI si Gemini falla o su clave fue revocada. Groq tiene
+    // plan gratuito (sin tarjeta) y usa el formato de OpenAI. Clave en
+    // https://console.groq.com/keys. Sin GROQ_API_KEY simplemente no se usa.
+    'groq' => [
+        'key' => env('GROQ_API_KEY'),
+        'model' => env('GROQ_MODEL', 'llama-3.3-70b-versatile'),
+        'url' => env('GROQ_URL', 'https://api.groq.com/openai/v1'),
+        'max_tokens' => (int) env('GROQ_MAX_TOKENS', 900),
+        'timeout' => (int) env('GROQ_TIMEOUT', 20),
+    ],
+
     // WhatsApp del equipo de logística de SkyedSocial: allí llega cada cotización
     // (código de país + número, sin "+", espacios ni guiones).
     'whatsapp_logistica' => env('SKYED_WHATSAPP_LOGISTICA', '573177037517'),

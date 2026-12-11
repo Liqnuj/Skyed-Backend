@@ -661,3 +661,18 @@ it('conserva al responsable asignado aunque el asistente se desactive después',
     comoUsuario($admin)->putJson($url, ['id_responsable' => $asistente->id_u, 'hora_inicio' => '15:00'])->assertOk();
     expect(Reserva::find($id)->gestion->id_responsable)->toBe($asistente->id_u);
 });
+it('la búsqueda de reservas acepta las palabras en cualquier orden y en mayúsculas', function () {
+    $admin = userWithRole('adminSocial');
+    $dia = now()->addDays(30)->toDateString();
+
+    $luis = reservaDeCliente(userWithRole('cliente'), ['fecha_evento_rese' => $dia, 'nombre_rese' => 'Fiesta de Luis']);
+    reservaDeCliente(userWithRole('cliente'), ['fecha_evento_rese' => $dia, 'nombre_rese' => 'Boda de Ana']);
+
+    foreach (['luis fiesta', 'FIESTA LUIS', '  fiesta   de luis  '] as $q) {
+        $resp = comoUsuario($admin)->getJson('/api/reservas?q=' . urlencode($q))->assertOk();
+        expect(collect($resp->json('data'))->pluck('id_rese')->all())->toBe([$luis]);
+    }
+
+    // Una palabra que no está en ningún campo deja la lista vacía.
+    comoUsuario($admin)->getJson('/api/reservas?q=' . urlencode('fiesta pedro'))->assertOk()->assertJsonCount(0, 'data');
+});
