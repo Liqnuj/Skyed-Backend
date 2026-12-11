@@ -26,6 +26,10 @@ beforeEach(function () {
         'services.gemini.thinking_level' => 'minimal',
         'services.gemini.max_tokens' => 100,
         'services.gemini.timeout' => 25,
+        // Sin Groq salvo en las pruebas que lo activan.
+        'services.groq.key' => null,
+        'services.groq.model' => 'modelo-groq',
+        'services.groq.url' => 'https://groq.test/openai/v1',
     ]);
 });
 
@@ -78,21 +82,105 @@ it('reintenta sin thinking si el modelo no acepta ese nivel', function () {
         ->assertJson(['reply' => 'sin thinking']);
 });
 
-it('responde 502 con un mensaje claro si ningun modelo esta disponible', function () {
+it('responde en modo sin conexion (sin error) si ningun modelo esta disponible', function () {
     Http::fake([
         '*' => Http::response(errorGemini(503, 'UNAVAILABLE'), 503),
     ]);
 
     $this->postJson('/api/asistente', ['message' => 'hola'])
-        ->assertStatus(502)
-        ->assertJson(['error' => 'SKAI está muy solicitado en este momento. Intenta de nuevo en unos segundos.']);
+        ->assertOk()
+        ->assertJsonPath('modo', 'sin_conexion')
+        ->assertJsonMissingPath('error');
 });
 
-it('responde 502 sin traza si no hay conexion con Google', function () {
+it('responde en modo sin conexion sin traza si no hay conexion con Google', function () {
     Http::fake(['*' => Http::failedConnection()]);
 
     $this->postJson('/api/asistente', ['message' => 'hola'])
-        ->assertStatus(502)
+        ->assertOk()
         ->assertJsonMissingPath('exception')
-        ->assertJsonPath('error', 'No se pudo conectar con el asistente. Revisa tu conexión e intenta de nuevo.');
+        ->assertJsonPath('modo', 'sin_conexion');
 });
+
+it('usa Groq cuando Gemini falla y hay GROQ_API_KEY', function () {
+    config(['services.groq.key' => 'clave-groq']);
+
+    Http::fake([
+        '*generateContent' => Http::response(errorGemini(403, 'PERMISSION_DENIED', 'API key was reported as leaked'), 403),
+        'groq.test/*' => Http::response(['choices' => [['message' => ['content' => 'respuesta de Groq']]]]),
+    ]);
+
+    $this->postJson('/api/asistente', ['message' => '¿cómo me inscribo?'])
+        ->assertOk()
+        ->assertJson(['reply' => 'respuesta de Groq'])
+        ->assertJsonMissingPath('modo');
+
+    Http::assertSent(fn (Request $r) => str_contains($r->url(), 'groq.test/openai/v1/chat/completions')
+        && $r->hasHeader('Authorization', 'Bearer clave-groq')
+        && $r['model'] === 'modelo-groq'
+        && $r['messages'][0]['role'] === 'system'
+        && end($r->data()['messages'])['content'] === '¿cómo me inscribo?');
+});
+
+it('usa solo Groq si no hay clave de Gemini', function () {
+    config(['services.gemini.key' => null, 'services.groq.key' => 'clave-groq']);
+
+    Http::fake(['groq.test/*' => Http::response(['choices' => [['message' => ['content' => 'solo Groq']]]])]);
+
+    $this->postJson('/api/asistente', ['message' => 'hola'])
+        ->assertOk()
+        ->assertJson(['reply' => 'solo Groq']);
+
+    Http::assertNotSent(fn (Request $r) => str_contains($r->url(), 'generativelanguage'));
+});
+
+it('sin ninguna clave responde con el Centro de Ayuda y sin llamar a internet', function () {
+    config(['services.gemini.key' => null, 'services.groq.key' => null]);
+    Http::fake();
+
+    $categoria = \App\Models\AyudaCategoria::create([
+        'nombre_ayc' => 'Reservas', 'slug_ayc' => 'reservas-skai', 'modulo_ayc' => 'social', 'orden_ayc' => 1, 'activa_ayc' => true,
+    ]);
+    \App\Models\AyudaArticulo::create([
+        'id_ayc' => $categoria->id_ayc, 'titulo_aya' => 'Cómo cancelar una reserva', 'slug_aya' => 'como-cancelar-una-reserva',
+        'resumen_aya' => 'Puedes cancelar mientras esté pendiente o confirmada.', 'contenido_aya' => 'Entra a tu perfil, pestaña Reservas.',
+        'palabras_clave_aya' => 'cancelar, reserva', 'modulo_aya' => 'social', 'audiencia_aya' => 'publico', 'estado_aya' => 'publicado',
+    ]);
+
+    $respuesta = $this->postJson('/api/asistente', ['message' => '¿Puedo cancelar mi reserva?', 'context' => 'social'])
+        ->assertOk()
+        ->assertJsonPath('modo', 'sin_conexion')
+        ->json('reply');
+
+    expect($respuesta)->toContain('Cómo cancelar una reserva')
+        ->toContain('[[Leer la guía|/social/ayuda/articulo/como-cancelar-una-reserva]]');
+
+    Http::assertNothingSent();
+});
+
+it('sin ninguna clave saluda y ofrece botones del modulo', function () {
+    config(['services.gemini.key' => null, 'services.groq.key' => null]);
+
+    $respuesta = $this->postJson('/api/asistente', ['message' => 'Hola', 'context' => 'deportivo'])
+        ->assertOk()
+        ->json('reply');
+
+    expect($respuesta)->toContain('Soy SKAI')->toContain('[[Ver eventos|/deportivo/eventos]]');
+});
+
+it('sin ninguna clave guia paso a paso las preguntas frecuentes', function (string $pregunta, string $contexto, string $esperado, string $boton) {
+    config(['services.gemini.key' => null, 'services.groq.key' => null]);
+
+    $respuesta = $this->postJson('/api/asistente', ['message' => $pregunta, 'context' => $contexto])
+        ->assertOk()
+        ->assertJsonPath('modo', 'sin_conexion')
+        ->json('reply');
+
+    expect($respuesta)->toContain($esperado)->toContain($boton);
+})->with([
+    ['¿Cómo hago una reserva?', 'social', 'Enviar solicitud', '[[Reservar mi evento|/social/reservar]]'],
+    ['quiero inscribirme a una carrera', 'deportivo', 'Inscribirme', '[[Ver eventos|/deportivo/eventos]]'],
+    ['olvidé mi contraseña', 'general', 'código de 6 dígitos', '[[Recuperar contraseña|/recuperar]]'],
+    ['¿cómo creo una cuenta?', 'general', 'Crear cuenta', '[[Crear cuenta|/registro]]'],
+    ['quiero poner una queja', 'social', 'Radicar solicitud', '[[Radicar PQRS|/social/pqr]]'],
+]);

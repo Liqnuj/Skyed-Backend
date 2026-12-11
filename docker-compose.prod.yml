@@ -74,8 +74,8 @@ services:
         image: skyed-api-web:prod
         restart: unless-stopped
         ports:
-            # CloudPanel reenvía https://api.<dominio> -> http://127.0.0.1:8000
-            - "${API_BIND:-127.0.0.1}:${API_PORT:-8000}:80"
+            # CloudPanel reenvía https://api.<dominio> -> http://127.0.0.1:8100
+            - "${API_BIND:-127.0.0.1}:${API_PORT:-8100}:80"
         volumes:
             # Solo lectura: Nginx sirve /storage/... pero nunca escribe.
             - storage:/var/www/html/storage:ro

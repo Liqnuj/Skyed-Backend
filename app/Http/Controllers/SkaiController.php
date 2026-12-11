@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Support\SkaiConocimiento;
+use App\Support\SkaiSinConexion;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
@@ -13,6 +14,13 @@ use Illuminate\Support\Facades\Log;
 
 /**
  * Backend del asistente virtual SKAI.
+ *
+ * Orden de respuesta (lo que primero funcione):
+ *   1. Gemini (GEMINI_API_KEY), con su modelo de respaldo.
+ *   2. Groq (GROQ_API_KEY), otro servicio con plan gratuito, por si Gemini
+ *      falla o su clave fue revocada.
+ *   3. Modo sin conexión (SkaiSinConexion): artículos del Centro de Ayuda y
+ *      próximos eventos reales. El chat nunca queda mostrando un error.
  *
  * Migrado desde el prototipo original en PHP plano (api/asistente.php)
  * que vivía fuera de Laravel. La lógica (system prompt, historial,
@@ -45,19 +53,7 @@ class SkaiController extends Controller
         // Peor caso: el modelo principal agota su timeout y luego responde
         // el de respaldo (ver pedirAGemini). Le damos margen a PHP para que
         // eso no termine en un error fatal por tiempo máximo de ejecución.
-        set_time_limit(75);
-
-        $apiKey = config('services.gemini.key');
-
-        if (!$apiKey) {
-            // No rompemos el widget si todavía no se configuró la key;
-            // devolvemos un error claro para que se note en desarrollo.
-            Log::warning('SKAI: GEMINI_API_KEY no está configurada.');
-
-            return response()->json([
-                'error' => 'El asistente no está configurado todavía. Falta GEMINI_API_KEY en el servidor.',
-            ], 503);
-        }
+        set_time_limit(100);
 
         $userMessage = trim($validated['message']);
         $context = $validated['context'] ?? 'general';
@@ -71,14 +67,64 @@ class SkaiController extends Controller
         $roles = $usuario ? $usuario->roles->pluck('nombre_rol')->unique()->values()->all() : [];
         $eventos = SkaiConocimiento::proximosEventos();
 
+        $claveGemini = config('services.gemini.key');
+        $claveGroq = config('services.groq.key');
+
+        if (!$claveGemini && !$claveGroq) {
+            Log::warning('SKAI: no hay GEMINI_API_KEY ni GROQ_API_KEY; responde en modo sin conexión.');
+
+            return $this->sinConexion($userMessage, $context, $usuario, $eventos);
+        }
+
         $systemPrompt = SkaiConocimiento::instrucciones($context, $usuario?->nombre_u, $roles, $ruta, $eventos);
 
         // Solo los últimos 10 turnos, igual que el prototipo original,
         // para no gastar tokens de más.
         $recentHistory = array_slice($history, -10);
 
+        $replyText = null;
+
+        if ($claveGemini) {
+            $replyText = $this->responderConGemini($claveGemini, $systemPrompt, $recentHistory, $userMessage);
+        }
+
+        if ($replyText === null && $claveGroq) {
+            $replyText = $this->responderConGroq($claveGroq, $systemPrompt, $recentHistory, $userMessage);
+        }
+
+        if ($replyText === null) {
+            return $this->sinConexion($userMessage, $context, $usuario, $eventos);
+        }
+
+        if ($replyText === '') {
+            // Puede pasar si el modelo bloqueó la respuesta (finishReason: SAFETY).
+            $replyText = 'No obtuve una respuesta clara, ¿puedes reformular tu pregunta?';
+        }
+
+        // Solo quedan los botones que llevan a páginas que existen y a las
+        // que esta persona puede entrar (el modelo podría inventar rutas).
+        $replyText = SkaiConocimiento::limpiarEnlaces($replyText, $roles, $eventos);
+
+        return response()->json(['reply' => $replyText]);
+    }
+
+    /**
+     * Respuesta sin IA: Centro de Ayuda + eventos reales. "modo" le permite
+     * al frontend (o a quien revise la red) saber que no respondió la IA.
+     */
+    private function sinConexion(string $mensaje, string $contexto, $usuario, array $eventos): JsonResponse
+    {
+        return response()->json([
+            'reply' => SkaiSinConexion::responder($mensaje, $contexto, $usuario, $eventos),
+            'modo' => 'sin_conexion',
+        ]);
+    }
+
+    /** @return string|null texto de la respuesta, o null si Gemini no respondió bien */
+    private function responderConGemini(string $apiKey, string $systemPrompt, array $history, string $userMessage): ?string
+    {
         $contents = [];
-        foreach ($recentHistory as $turn) {
+        foreach ($history as $turn) {
             $contents[] = [
                 'role' => $turn['role'] === 'assistant' ? 'model' : 'user',
                 'parts' => [['text' => (string) $turn['content']]],
@@ -104,40 +150,69 @@ class SkaiController extends Controller
         $data = $response?->json();
 
         if (!$response || !$response->ok() || !isset($data['candidates'][0]['content']['parts'])) {
-            $status = $data['error']['status'] ?? null;
-
-            if (!$response) {
-                $message = 'No se pudo conectar con el asistente. Revisa tu conexión e intenta de nuevo.';
-            } elseif (in_array($status, ['UNAVAILABLE', 'RESOURCE_EXHAUSTED'], true)) {
-                $message = 'SKAI está muy solicitado en este momento. Intenta de nuevo en unos segundos.';
-            } else {
-                $message = 'La IA no respondió correctamente';
-            }
-
-            return response()->json(array_filter([
-                'error' => $message,
-                // El detalle técnico solo en desarrollo (APP_DEBUG=true).
-                'detail' => config('app.debug') ? ($data['error']['message'] ?? null) : null,
-            ]), 502);
+            return null;
         }
 
-        $replyText = '';
+        $texto = '';
         foreach ($data['candidates'][0]['content']['parts'] as $part) {
             if (isset($part['text'])) {
-                $replyText .= $part['text'];
+                $texto .= $part['text'];
             }
         }
 
-        if ($replyText === '') {
-            // Puede pasar si Gemini bloqueó la respuesta (finishReason: SAFETY).
-            $replyText = 'No obtuve una respuesta clara, ¿puedes reformular tu pregunta?';
+        return $texto;
+    }
+
+    /**
+     * Groq usa el formato de OpenAI (chat/completions). Tiene plan gratuito
+     * con límite de peticiones por minuto, suficiente para SKAI.
+     *
+     * @return string|null texto de la respuesta, o null si Groq no respondió bien
+     */
+    private function responderConGroq(string $apiKey, string $systemPrompt, array $history, string $userMessage): ?string
+    {
+        $messages = [['role' => 'system', 'content' => $systemPrompt]];
+        foreach ($history as $turn) {
+            $messages[] = [
+                'role' => $turn['role'] === 'assistant' ? 'assistant' : 'user',
+                'content' => (string) $turn['content'],
+            ];
+        }
+        $messages[] = ['role' => 'user', 'content' => $userMessage];
+
+        try {
+            $response = Http::withToken($apiKey)
+                ->acceptJson()
+                ->connectTimeout(5)
+                ->timeout(max(5, (int) config('services.groq.timeout')))
+                ->retry(2, 600, function ($exception) {
+                    return $exception instanceof RequestException
+                        && in_array($exception->response->status(), [429, 503], true);
+                }, throw: false)
+                ->post(rtrim((string) config('services.groq.url'), '/') . '/chat/completions', [
+                    'model' => config('services.groq.model'),
+                    'messages' => $messages,
+                    'max_tokens' => (int) config('services.groq.max_tokens'),
+                    'temperature' => 0.4,
+                ]);
+        } catch (ConnectionException $e) {
+            Log::error('SKAI: no se pudo conectar con Groq: ' . $e->getMessage());
+
+            return null;
         }
 
-        // Solo quedan los botones que llevan a páginas que existen y a las
-        // que esta persona puede entrar (el modelo podría inventar rutas).
-        $replyText = SkaiConocimiento::limpiarEnlaces($replyText, $roles, $eventos);
+        $texto = $response->json('choices.0.message.content');
 
-        return response()->json(['reply' => $replyText]);
+        if (!$response->ok() || !is_string($texto)) {
+            Log::warning('SKAI: respuesta inesperada de Groq', [
+                'status' => $response->status(),
+                'body' => $response->json(),
+            ]);
+
+            return null;
+        }
+
+        return trim($texto);
     }
 
     /**

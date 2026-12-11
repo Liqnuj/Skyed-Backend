@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Support\BusquedaSql;
 use App\Models\Reserva;
 use App\Models\Servicio;
 use App\Models\User;
@@ -120,22 +121,45 @@ class ReservaController extends Controller
         }
 
         if ($request->filled('q')) {
-            $texto = mb_strtolower(trim($request->input('q')));
-            $like = '%' . strtr($texto, ['!' => '!!', '%' => '!%', '_' => '!_']) . '%';
+            $texto = trim((string) $request->input('q'));
 
-            $query->where(function ($w) use ($like, $texto) {
-                $w->whereRaw("LOWER(COALESCE(reserva.nombre_rese, '')) LIKE ? ESCAPE '!'", [$like])
-                    ->orWhereRaw("LOWER(reserva.ubicacion_rese) LIKE ? ESCAPE '!'", [$like])
-                    ->orWhereHas('usuario', function ($u) use ($like) {
-                        $u->whereRaw("LOWER(nombre_u || ' ' || apellido_u) LIKE ? ESCAPE '!'", [$like])
-                            ->orWhereRaw("LOWER(correo_u) LIKE ? ESCAPE '!'", [$like])
-                            ->orWhereRaw("CAST(telefono_u AS TEXT) LIKE ? ESCAPE '!'", [$like]);
+            if (preg_match('/^#(\d+)$/', $texto, $m)) {
+                // "#23": solo el número de la reserva.
+                $query->where('reserva.id_rese', (int) $m[1]);
+            } elseif (preg_match('/^\d+$/', $texto)) {
+                // "23": el número de la reserva; desde 4 dígitos también un teléfono.
+                $like = BusquedaSql::patron($texto);
+                $query->where(function ($w) use ($texto, $like) {
+                    $w->where('reserva.id_rese', (int) $texto);
+                    if (strlen($texto) >= 4) {
+                        $w->orWhereHas('usuario', fn ($u) => $u->whereRaw("CAST(telefono_u AS TEXT) LIKE ? ESCAPE '!'", [$like]));
+                    }
+                });
+            } else {
+                // Cada palabra debe aparecer en algún campo, sin importar
+                // tildes ni mayúsculas ("sofia ramirez" -> "Sofía Ramírez").
+                $nombreReserva = BusquedaSql::columna("COALESCE(reserva.nombre_rese, '')");
+                $ubicacion = BusquedaSql::columna("COALESCE(reserva.ubicacion_rese, '')");
+                $nombreCliente = BusquedaSql::columna("COALESCE(nombre_u, '') || ' ' || COALESCE(apellido_u, '')");
+                $correo = BusquedaSql::columna("COALESCE(correo_u, '')");
+                $tipoOtro = BusquedaSql::columna("COALESCE(reserva.tipo_evento_otro_rese, '')");
+                $tipo = BusquedaSql::columna("COALESCE(nombre_tipo_eves, '')");
+
+                foreach (BusquedaSql::palabras($texto) as $palabra) {
+                    $like = BusquedaSql::patron($palabra);
+                    $query->where(function ($w) use ($like, $nombreReserva, $ubicacion, $nombreCliente, $correo, $tipoOtro, $tipo) {
+                        $w->whereRaw("{$nombreReserva} LIKE ? ESCAPE '!'", [$like])
+                            ->orWhereRaw("{$ubicacion} LIKE ? ESCAPE '!'", [$like])
+                            ->orWhereRaw("{$tipoOtro} LIKE ? ESCAPE '!'", [$like])
+                            ->orWhereHas('tipoEvento', fn ($t) => $t->whereRaw("{$tipo} LIKE ? ESCAPE '!'", [$like]))
+                            ->orWhereHas('usuario', function ($u) use ($like, $nombreCliente, $correo) {
+                                $u->whereRaw("{$nombreCliente} LIKE ? ESCAPE '!'", [$like])
+                                    ->orWhereRaw("{$correo} LIKE ? ESCAPE '!'", [$like])
+                                    ->orWhereRaw("CAST(telefono_u AS TEXT) LIKE ? ESCAPE '!'", [$like]);
+                            });
                     });
-
-                if (preg_match('/^#?(\d+)$/', $texto, $m)) {
-                    $w->orWhere('reserva.id_rese', (int) $m[1]);
                 }
-            });
+            }
         }
 
         match ($request->input('orden', 'recientes')) {
