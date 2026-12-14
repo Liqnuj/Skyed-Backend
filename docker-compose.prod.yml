@@ -6,8 +6,9 @@
 #
 # Diferencias con docker-compose.yml (desarrollo):
 #   - El código va DENTRO de la imagen (Dockerfile.prod), no montado como volumen.
-#   - Sin pgAdmin ni Mailpit. PostgreSQL y Redis NO publican puertos: solo se
-#     alcanzan dentro de la red interna de Docker.
+#   - pgAdmin y Mailpit son OPCIONALES (perfil "herramientas", al final del
+#     archivo): no arrancan si no se piden. PostgreSQL y Redis NO publican
+#     puertos: solo se alcanzan dentro de la red interna de Docker.
 #   - La API solo se publica en 127.0.0.1: desde Internet únicamente se entra por
 #     el proxy inverso de CloudPanel (HTTPS). Para la prueba en red local (AA3-a)
 #     se cambia API_BIND=0.0.0.0 en el .env.production.
@@ -125,6 +126,72 @@ services:
         networks:
             - interna
 
+    #=================================================================#
+    #  HERRAMIENTAS DE PRUEBA (opcionales): pgAdmin y Mailpit          #
+    #=================================================================#
+    # NO arrancan con el "up" normal: solo si se agrega --profile herramientas.
+    #
+    #   Encender:  docker compose --env-file .env.production -f docker-compose.prod.yml --profile herramientas up -d
+    #   Apagar:    docker compose --env-file .env.production -f docker-compose.prod.yml --profile herramientas stop pgadmin mailpit
+    #
+    # HERRAMIENTAS_BIND decide quién puede entrar:
+    #   0.0.0.0   = cualquier equipo de la red local del SENA (fase de pruebas por IP).
+    #   127.0.0.1 = solo el propio servidor (entrar con túnel SSH). Obligatorio
+    #               cuando el proyecto esté publicado en Internet.
+
+    #--- 6. pgAdmin: ver y editar la base de datos desde el navegador ---#
+    pgadmin:
+        image: dpage/pgadmin4:9
+        profiles: ["herramientas"]
+        restart: unless-stopped
+        # Antes de arrancar, deja registrado el servidor "SKYED" (host db) para
+        # que solo haya que escribir la contraseña de la base de datos.
+        entrypoint:
+            - /bin/sh
+            - -c
+            - |
+                cat > /tmp/servers.json <<'JSON'
+                {"Servers": {"1": {"Name": "SKYED (servidor)", "Group": "SKYED", "Host": "db", "Port": 5432, "MaintenanceDB": "${DB_DATABASE}", "Username": "${DB_USERNAME}", "SSLMode": "prefer"}}}
+                JSON
+                exec /entrypoint.sh
+        environment:
+            PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-}
+            PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-}
+            PGADMIN_LISTEN_PORT: 80
+            PGADMIN_SERVER_JSON_FILE: /tmp/servers.json
+            # Sin "contraseña maestra" extra: basta con el usuario de pgAdmin.
+            PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+        ports:
+            - "${HERRAMIENTAS_BIND:-127.0.0.1}:${PGADMIN_PORT:-8101}:80"
+        volumes:
+            - pgadmin_data:/var/lib/pgadmin
+        depends_on:
+            db:
+                condition: service_healthy
+        networks:
+            - interna
+
+    #--- 7. Mailpit: bandeja web que atrapa TODOS los correos que envía SKYED ---#
+    # Para usarlo, en .env.production: MAIL_MAILER=smtp, MAIL_HOST=mailpit, MAIL_PORT=1025,
+    # MAIL_SCHEME=smtp, MAIL_USERNAME=null, MAIL_PASSWORD=null (ver .env.production.example).
+    # El puerto SMTP (1025) NO se publica: la API lo alcanza por la red interna.
+    mailpit:
+        image: axllent/mailpit:v1.29
+        profiles: ["herramientas"]
+        restart: unless-stopped
+        environment:
+            # Usuario y contraseña para abrir la bandeja web (formato usuario:contraseña).
+            MP_UI_AUTH: ${MAILPIT_AUTH:-}
+            MP_MAX_MESSAGES: 1000
+            # Guarda los correos en un volumen para que no se pierdan al reiniciar.
+            MP_DATABASE: /data/mailpit.db
+        ports:
+            - "${HERRAMIENTAS_BIND:-127.0.0.1}:${MAILPIT_PORT:-8102}:8025"
+        volumes:
+            - mailpit_data:/data
+        networks:
+            - interna
+
 networks:
     interna:
         driver: bridge
@@ -133,3 +200,5 @@ volumes:
     pgsql_data:
     storage:
     redis_data:
+    pgadmin_data:
+    mailpit_data:
