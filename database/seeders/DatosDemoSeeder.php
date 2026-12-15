@@ -35,6 +35,31 @@ class DatosDemoSeeder extends Seeder
     private const CLAVE = 'Skyed2026';
     private const TZ = 'America/Bogota';
 
+    /**
+     * Nivel y tipos de aporte de cada patrocinador demo en los eventos.
+     * El formulario de edición de eventos los exige: sin ellos ningún evento
+     * demo se podía guardar ("Completa el nivel y tipo de aporte...").
+     */
+    private const PATROCINIO = [
+        'Alcaldía de Aguazul' => ['aliado', 'logistico'],
+        'Alcaldía de Aquitania' => ['aliado', 'logistico'],
+        'Alcaldía de Pajarito' => ['aliado', 'logistico,especie'],
+        'Lotería de Boyacá' => ['oro', 'economico'],
+        'KOM Sportswear' => ['plata', 'especie'],
+        'Electrolit' => ['plata', 'especie'],
+        'Alfa Bikes Sogamoso' => ['bronce', 'logistico'],
+        'Sara Pérez Design' => ['bronce', 'especie'],
+        'Cabañas Entre Rocas' => ['bronce', 'especie'],
+        'AnySof Tecnología' => ['plata', 'logistico'],
+        'Luna Mía Glamping' => ['bronce', 'especie'],
+        'Canelo Sabores' => ['bronce', 'especie'],
+        'Trigo de Oro Panadería' => ['bronce', 'especie'],
+        'Innovarq Arquitectura e Ingeniería' => ['plata', 'logistico'],
+        'Mónica Aponte' => ['aliado', 'logistico'],
+        'Broaster\'s Boyacá' => ['bronce', 'especie'],
+        'NLB Sports' => ['bronce', 'economico'],
+    ];
+
     private string $demo;
     private array $rutas = [];
     private array $usuarios = [];      // clave => id_u
@@ -55,7 +80,12 @@ class DatosDemoSeeder extends Seeder
     public function run(): void
     {
         if (DB::table('usuario')->where('correo_u', self::MARCA)->exists()) {
-            $this->command?->warn('Los datos demo ya están cargados (existe ' . self::MARCA . '). No se hizo nada.');
+            // Bases sembradas con una versión anterior: solo se completa lo que falta.
+            $completados = $this->completarPatrocinio();
+            $this->command?->warn('Los datos demo ya están cargados (existe ' . self::MARCA . ').'
+                . ($completados > 0
+                    ? " Se completó el nivel y tipo de aporte de {$completados} patrocinios de eventos."
+                    : ' No se hizo nada.'));
             return;
         }
 
@@ -551,13 +581,38 @@ class DatosDemoSeeder extends Seeder
             }
 
             foreach ($e['patro'] as $p) {
+                $patrocinador = DB::table('patrocinador')->where('id_p', $this->patrocinadores[$p])->first(['nombre_p', 'aporte_p']);
+                [$nivel, $tipos] = self::PATROCINIO[$patrocinador->nombre_p] ?? ['aliado', 'especie'];
                 DB::table('evento_patrocinador')->insert([
                     'patrocinador_id_p' => $this->patrocinadores[$p],
                     'evento_id_e' => $id,
-                    'detalle' => DB::table('patrocinador')->where('id_p', $this->patrocinadores[$p])->value('aporte_p'),
+                    'nivel' => $nivel,
+                    'tipos_aporte' => $tipos,
+                    'detalle' => $patrocinador->aporte_p,
                 ] + $this->sello($creado));
             }
         }
+    }
+
+    /**
+     * Completa nivel y tipos de aporte en los patrocinios demo que quedaron
+     * vacíos (bases sembradas antes de agregar esas columnas). Devuelve cuántos.
+     */
+    private function completarPatrocinio(): int
+    {
+        $total = 0;
+        foreach (self::PATROCINIO as $nombre => [$nivel, $tipos]) {
+            $idP = DB::table('patrocinador')->where('nombre_p', $nombre)->value('id_p');
+            if (!$idP) {
+                continue;
+            }
+            $total += DB::table('evento_patrocinador')
+                ->where('patrocinador_id_p', $idP)
+                ->where(fn ($q) => $q->whereNull('nivel')->orWhere('nivel', ''))
+                ->update(['nivel' => $nivel, 'tipos_aporte' => $tipos]);
+        }
+
+        return $total;
     }
 
     /** Categoría que le corresponde a un usuario según su edad y género. */

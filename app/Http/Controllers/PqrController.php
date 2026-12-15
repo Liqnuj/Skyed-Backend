@@ -168,7 +168,7 @@ class PqrController extends Controller
     }
 
     /**
-     * POST /pqr/{id}/seguimiento (solo adminSocial).
+     * POST /pqr/{id}/seguimiento (admin del módulo de la PQR).
      *
      * Registra una actuación sobre la PQR. Se puede enviar cualquier
      * combinación de:
@@ -185,7 +185,7 @@ class PqrController extends Controller
 
     
     /**
-     * POST /pqr/{id}/abrir (solo adminSocial).
+     * POST /pqr/{id}/abrir (admin del módulo de la PQR).
      *
      * El administrador abre el detalle de una PQR: si todavía está en
      * "abierto" pasa automáticamente a "en_revision". Si ya estaba más
@@ -193,7 +193,7 @@ class PqrController extends Controller
      */
     public function abrir(Request $request, $id): JsonResponse
     {
-        if ($denegado = $this->exigirRol($request, 'adminSocial')) {
+        if ($denegado = $this->exigirRol($request, $this->rolAdminDe($request))) {
             return $denegado;
         }
 
@@ -235,14 +235,14 @@ class PqrController extends Controller
     }
 
     /**
-     * POST /pqr/{id}/iniciar-gestion (solo adminSocial).
+     * POST /pqr/{id}/iniciar-gestion (admin del módulo de la PQR).
      *
      * Solo válido desde "en_revision": la PQR pasa a "en_proceso".
      * Opcional: comentario_publico (lo ve el usuario) y nota_interna.
      */
     public function iniciarGestion(Request $request, $id): JsonResponse
     {
-        if ($denegado = $this->exigirRol($request, 'adminSocial')) {
+        if ($denegado = $this->exigirRol($request, $this->rolAdminDe($request))) {
             return $denegado;
         }
 
@@ -295,7 +295,7 @@ class PqrController extends Controller
     }
 
     /**
-     * POST /pqr/{id}/resolver (solo adminSocial).
+     * POST /pqr/{id}/resolver (admin del módulo de la PQR).
      *
      * Solo válido desde "en_proceso". Guarda la respuesta oficial, la
      * fecha, el administrador responsable y pasa la PQR a "resuelto".
@@ -303,7 +303,7 @@ class PqrController extends Controller
      */
     public function resolver(Request $request, $id): JsonResponse
     {
-        if ($denegado = $this->exigirRol($request, 'adminSocial')) {
+        if ($denegado = $this->exigirRol($request, $this->rolAdminDe($request))) {
             return $denegado;
         }
 
@@ -547,7 +547,7 @@ class PqrController extends Controller
         $oculta = $request->boolean('oculta', true);
 
         if ($vista === 'admin') {
-            if ($denegado = $this->exigirRol($request, 'adminSocial')) {
+            if ($denegado = $this->exigirRol($request, $this->rolAdminDe($request))) {
                 return $denegado;
             }
             $columna = 'oculta_admin';
@@ -569,7 +569,7 @@ class PqrController extends Controller
 
     private function registrarActuacion(Request $request, $id, int $status): JsonResponse
     {
-        if ($denegado = $this->exigirRol($request, 'adminSocial')) {
+        if ($denegado = $this->exigirRol($request, $this->rolAdminDe($request))) {
             return $denegado;
         }
 
@@ -725,10 +725,17 @@ class PqrController extends Controller
 
 private function esAdmin(Request $request): bool
 {
-    $contexto = $this->contextoDe($request);
-    $rol = $contexto === 'deportivo' ? 'adminDeportivo' : 'adminSocial';
+    return $request->user()->hasRole($this->rolAdminDe($request));
+}
 
-    return $request->user()->hasRole($rol);
+/**
+ * Rol que administra la PQR: las deportivas las gestiona el admin deportivo y
+ * las sociales el admin social. Antes abrir/iniciar/resolver pedían siempre
+ * adminSocial y el panel deportivo recibía "No tienes permisos" (403).
+ */
+private function rolAdminDe(Request $request): string
+{
+    return $this->contextoDe($request) === 'deportivo' ? 'adminDeportivo' : 'adminSocial';
 }
 
 /** Módulo de la PQR: por el id de la ruta o, en listados, por ?contexto= */
